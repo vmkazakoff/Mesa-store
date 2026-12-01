@@ -251,6 +251,16 @@
 	object-fit: fill;
 }
 
+/* Auto mode: one continuous sheet; content height is pushed into the page CSS vars */
+#pdf-preview-sandbox .pdf-preview-page.is-auto-height {
+	height: auto;
+	overflow: hidden;
+}
+
+#pdf-preview-sandbox .pdf-preview-page.is-html-sheet.is-auto-height img {
+	height: auto;
+}
+
 #pdf-preview-sandbox .pdf-preview-unavailable {
 	margin: auto;
 	max-width: 280px;

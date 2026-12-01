@@ -1,8 +1,8 @@
 {
 	"id": "mesa-pdf-preview",
 	"name": "Mesa | PDF Preview",
-	"version": "1.0.5",
-	"minAppVersion": "1.0.0",
+	"version": "1.2.1",
+	"minAppVersion": "1.7.2",
 	"description": "Real-time PDF preview and export for Mesa",
 	"author": "MKRobotsAI",
 	"isDesktopOnly": true
