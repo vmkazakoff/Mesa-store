@@ -143,9 +143,6 @@ var ProviderRegistry = class {
     const providerId = (_a3 = options.providerId) != null ? _a3 : DEFAULT_CHAT_PROVIDER_ID;
     return this.getProviderRegistration(providerId).createRuntime(options);
   }
-  static createInstructionRefineService(plugin, providerId = DEFAULT_CHAT_PROVIDER_ID) {
-    return this.getProviderRegistration(providerId).createInstructionRefineService(plugin);
-  }
   static createInlineEditService(plugin, providerId = DEFAULT_CHAT_PROVIDER_ID) {
     return this.getProviderRegistration(providerId).createInlineEditService(plugin);
   }
@@ -21734,7 +21731,6 @@ var DEFAULT_CLAUDE_PROVIDER_SETTINGS = Object.freeze({
   cliPathsByHost: {},
   loadUserSettings: false,
   enableChrome: false,
-  enableBangBash: false,
   enableOpus1M: false,
   enableSonnet1M: false,
   customModels: "",
@@ -21758,7 +21754,7 @@ function normalizeClaudeSafeMode(value) {
   return CLAUDE_SAFE_MODES.includes(value) ? value : void 0;
 }
 function getClaudeProviderSettings(settings) {
-  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2;
+  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3;
   const config = getProviderConfig(settings, "claude");
   return {
     enabled: (_a3 = config.enabled) != null ? _a3 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enabled,
@@ -21767,13 +21763,12 @@ function getClaudeProviderSettings(settings) {
     cliPathsByHost: normalizeHostnameCliPaths(config.cliPathsByHost),
     loadUserSettings: (_d = config.loadUserSettings) != null ? _d : DEFAULT_CLAUDE_PROVIDER_SETTINGS.loadUserSettings,
     enableChrome: (_e2 = config.enableChrome) != null ? _e2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableChrome,
-    enableBangBash: (_f2 = config.enableBangBash) != null ? _f2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableBangBash,
-    enableOpus1M: (_g = config.enableOpus1M) != null ? _g : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableOpus1M,
-    enableSonnet1M: (_h2 = config.enableSonnet1M) != null ? _h2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableSonnet1M,
-    customModels: (_i = config.customModels) != null ? _i : DEFAULT_CLAUDE_PROVIDER_SETTINGS.customModels,
-    lastModel: (_j = config.lastModel) != null ? _j : DEFAULT_CLAUDE_PROVIDER_SETTINGS.lastModel,
-    environmentVariables: (_k3 = config.environmentVariables) != null ? _k3 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.environmentVariables,
-    environmentHash: (_l2 = config.environmentHash) != null ? _l2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.environmentHash
+    enableOpus1M: (_f2 = config.enableOpus1M) != null ? _f2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableOpus1M,
+    enableSonnet1M: (_g = config.enableSonnet1M) != null ? _g : DEFAULT_CLAUDE_PROVIDER_SETTINGS.enableSonnet1M,
+    customModels: (_h2 = config.customModels) != null ? _h2 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.customModels,
+    lastModel: (_i = config.lastModel) != null ? _i : DEFAULT_CLAUDE_PROVIDER_SETTINGS.lastModel,
+    environmentVariables: (_j = config.environmentVariables) != null ? _j : DEFAULT_CLAUDE_PROVIDER_SETTINGS.environmentVariables,
+    environmentHash: (_k3 = config.environmentHash) != null ? _k3 : DEFAULT_CLAUDE_PROVIDER_SETTINGS.environmentHash
   };
 }
 function resolveClaudeSettingSources(loadUserSettings) {
@@ -22393,8 +22388,10 @@ function getHiddenProviderCommandSet(settings, providerId) {
 }
 
 // src/providers/codex/codexModelCatalog.ts
+var import_node_crypto = require("node:crypto");
 var MODEL_LIST_PAGE_SIZE = 100;
 var MAX_MODEL_LIST_PAGES = 20;
+var CATALOG_FINGERPRINT_VERSION = "1";
 function normalizeCodexDiscoveredModels(value) {
   if (!Array.isArray(value)) {
     return [];
@@ -22403,7 +22400,7 @@ function normalizeCodexDiscoveredModels(value) {
   const seen = /* @__PURE__ */ new Set();
   for (const entry of value) {
     const model = parseCodexDiscoveredModel(entry);
-    if (!model || seen.has(model.model)) {
+    if (!model || model.hidden || seen.has(model.model)) {
       continue;
     }
     seen.add(model.model);
@@ -22426,13 +22423,26 @@ function findPreferredCodexModel(models) {
   var _a3, _b3;
   return (_b3 = (_a3 = models.find((model) => model.isDefault)) != null ? _a3 : models[0]) != null ? _b3 : null;
 }
+function computeCodexCatalogFingerprint(input) {
+  var _a3, _b3, _c2;
+  const payload = [
+    CATALOG_FINGERPRINT_VERSION,
+    (_a3 = input.command) != null ? _a3 : "",
+    [...input.args],
+    (_b3 = input.spawnCwd) != null ? _b3 : "",
+    (_c2 = input.targetCwd) != null ? _c2 : "",
+    input.environmentText
+  ];
+  return (0, import_node_crypto.createHash)("sha256").update(JSON.stringify(payload)).digest("hex");
+}
 async function listCodexModels(transport) {
   const models = [];
   const seen = /* @__PURE__ */ new Set();
+  const seenCursors = /* @__PURE__ */ new Set();
   let cursor = null;
   for (let page = 0; page < MAX_MODEL_LIST_PAGES; page += 1) {
     const result = await transport.request("model/list", {
-      includeHidden: true,
+      includeHidden: false,
       limit: MODEL_LIST_PAGE_SIZE,
       ...cursor ? { cursor } : {}
     });
@@ -22445,6 +22455,12 @@ async function listCodexModels(transport) {
       models.push(model);
     }
     cursor = typeof (result == null ? void 0 : result.nextCursor) === "string" && result.nextCursor.trim() ? result.nextCursor : null;
+    if (cursor) {
+      if (seenCursors.has(cursor)) {
+        throw new Error("Codex model/list returned a repeated cursor");
+      }
+      seenCursors.add(cursor);
+    }
     if (!cursor) {
       break;
     }
@@ -22528,6 +22544,9 @@ function readString(value) {
 }
 
 // src/providers/codex/modelSelection.ts
+function encodeCodexModelSelectionId(modelId) {
+  return encodeProviderModelSelectionId("codex", modelId);
+}
 function isCodexModelSelectionId(modelId) {
   return isProviderModelSelectionId("codex", modelId);
 }
@@ -22553,6 +22572,7 @@ var DEFAULT_CODEX_PROVIDER_SETTINGS = Object.freeze({
   reasoningSummary: "detailed",
   environmentVariables: "",
   environmentHash: "",
+  catalogFingerprint: "",
   installationMethod: "native-windows",
   installationMethodsByHost: {},
   wslDistroOverride: "",
@@ -22597,7 +22617,7 @@ function normalizeInstallationMethodsByHost(value) {
   return result;
 }
 function getCodexProviderSettings(settings) {
-  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i;
+  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j;
   const config = getProviderConfig(settings, "codex");
   const hostnameKey = getHostnameKey();
   const cliPathsByHost = normalizeHostnameCliPaths2(config.cliPathsByHost);
@@ -22617,9 +22637,10 @@ function getCodexProviderSettings(settings) {
     reasoningSummary: (_e2 = config.reasoningSummary) != null ? _e2 : DEFAULT_CODEX_PROVIDER_SETTINGS.reasoningSummary,
     environmentVariables: (_f2 = config.environmentVariables) != null ? _f2 : DEFAULT_CODEX_PROVIDER_SETTINGS.environmentVariables,
     environmentHash: (_g = config.environmentHash) != null ? _g : DEFAULT_CODEX_PROVIDER_SETTINGS.environmentHash,
-    installationMethod: (_h2 = installationMethodsByHost[hostnameKey]) != null ? _h2 : hasHostScopedInstallationMethods ? DEFAULT_CODEX_PROVIDER_SETTINGS.installationMethod : configuredInstallationMethod,
+    catalogFingerprint: (_h2 = config.catalogFingerprint) != null ? _h2 : DEFAULT_CODEX_PROVIDER_SETTINGS.catalogFingerprint,
+    installationMethod: (_i = installationMethodsByHost[hostnameKey]) != null ? _i : hasHostScopedInstallationMethods ? DEFAULT_CODEX_PROVIDER_SETTINGS.installationMethod : configuredInstallationMethod,
     installationMethodsByHost,
-    wslDistroOverride: (_i = wslDistroOverridesByHost[hostnameKey]) != null ? _i : hasHostScopedWslDistroOverrides ? DEFAULT_CODEX_PROVIDER_SETTINGS.wslDistroOverride : configuredWslDistroOverride,
+    wslDistroOverride: (_j = wslDistroOverridesByHost[hostnameKey]) != null ? _j : hasHostScopedWslDistroOverrides ? DEFAULT_CODEX_PROVIDER_SETTINGS.wslDistroOverride : configuredWslDistroOverride,
     wslDistroOverridesByHost
   };
 }
@@ -22664,6 +22685,7 @@ function updateCodexProviderSettings(settings, updates) {
     reasoningSummary: next.reasoningSummary,
     environmentVariables: next.environmentVariables,
     environmentHash: next.environmentHash,
+    catalogFingerprint: next.catalogFingerprint,
     installationMethodsByHost,
     wslDistroOverridesByHost
   });
@@ -22959,18 +22981,6 @@ var ru2 = {
       "unavailableStreaming": "\u041D\u0435\u0432\u043E\u0437\u043C\u043E\u0436\u043D\u043E \u043E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u043F\u043E\u0442\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0438",
       "unavailableNoUuid": "\u041D\u0435\u0432\u043E\u0437\u043C\u043E\u0436\u043D\u043E \u043E\u0442\u043A\u0430\u0442\u0438\u0442\u044C: \u043E\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u044E\u0442 \u0438\u0434\u0435\u043D\u0442\u0438\u0444\u0438\u043A\u0430\u0442\u043E\u0440\u044B \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439"
     },
-    "bangBash": {
-      "placeholder": "> \u0412\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043A\u043E\u043C\u0430\u043D\u0434\u0443 bash...",
-      "commandPanel": "\u041F\u0430\u043D\u0435\u043B\u044C \u043A\u043E\u043C\u0430\u043D\u0434",
-      "copyAriaLabel": "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432\u044B\u0432\u043E\u0434 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0439 \u043A\u043E\u043C\u0430\u043D\u0434\u044B",
-      "clearAriaLabel": "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C \u0432\u044B\u0432\u043E\u0434 bash",
-      "commandLabel": "{command}",
-      "statusLabel": "\u0421\u0442\u0430\u0442\u0443\u0441: {status}",
-      "collapseOutput": "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0432\u044B\u0432\u043E\u0434 \u043A\u043E\u043C\u0430\u043D\u0434\u044B",
-      "expandOutput": "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0432\u044B\u0432\u043E\u0434 \u043A\u043E\u043C\u0430\u043D\u0434\u044B",
-      "running": "\u0412\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F...",
-      "copyFailed": "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430"
-    },
     "input": {
       "placeholder": "\u0427\u0435\u043C \u043C\u043E\u0433\u0443 \u043F\u043E\u043C\u043E\u0447\u044C \u0441\u0435\u0433\u043E\u0434\u043D\u044F?"
     },
@@ -23077,7 +23087,8 @@ var ru2 = {
       "shellMac": "\u0422\u0435\u0440\u043C\u0438\u043D\u0430\u043B",
       "shellLinux": "\u0442\u0435\u0440\u043C\u0438\u043D\u0430\u043B",
       "copyLocateCommand": "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043A\u043E\u043C\u0430\u043D\u0434\u0443",
-      "locateCommandCopied": "\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u0430: {command}"
+      "locateCommandCopied": "\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u0430: {command}",
+      "copyFailed": "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0432 \u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430"
     }
   },
   "tools": {
@@ -24475,39 +24486,39 @@ var VaultFileAdapter = class {
     this.app = app;
     this.writeQueue = Promise.resolve();
   }
-  async exists(path25) {
-    return this.app.vault.adapter.exists(path25);
+  async exists(path24) {
+    return this.app.vault.adapter.exists(path24);
   }
-  async read(path25) {
-    return this.app.vault.adapter.read(path25);
+  async read(path24) {
+    return this.app.vault.adapter.read(path24);
   }
-  async write(path25, content) {
-    await this.ensureParentFolder(path25);
-    await this.app.vault.adapter.write(path25, content);
+  async write(path24, content) {
+    await this.ensureParentFolder(path24);
+    await this.app.vault.adapter.write(path24, content);
   }
-  async append(path25, content) {
-    await this.ensureParentFolder(path25);
+  async append(path24, content) {
+    await this.ensureParentFolder(path24);
     this.writeQueue = this.writeQueue.then(async () => {
-      if (await this.exists(path25)) {
-        const existing = await this.read(path25);
-        await this.app.vault.adapter.write(path25, existing + content);
+      if (await this.exists(path24)) {
+        const existing = await this.read(path24);
+        await this.app.vault.adapter.write(path24, existing + content);
       } else {
-        await this.app.vault.adapter.write(path25, content);
+        await this.app.vault.adapter.write(path24, content);
       }
     }).catch(() => {
     });
     await this.writeQueue;
   }
-  async delete(path25) {
-    if (await this.exists(path25)) {
-      await this.app.vault.adapter.remove(path25);
+  async delete(path24) {
+    if (await this.exists(path24)) {
+      await this.app.vault.adapter.remove(path24);
     }
   }
   /** Fails silently if non-empty or missing. */
-  async deleteFolder(path25) {
+  async deleteFolder(path24) {
     try {
-      if (await this.exists(path25)) {
-        await this.app.vault.adapter.rmdir(path25, false);
+      if (await this.exists(path24)) {
+        await this.app.vault.adapter.rmdir(path24, false);
       }
     } catch (e2) {
     }
@@ -24548,9 +24559,9 @@ var VaultFileAdapter = class {
     }
   }
   /** Ensure a folder exists, creating it and parent folders if needed. */
-  async ensureFolder(path25) {
-    if (await this.exists(path25)) return;
-    const parts = path25.split("/").filter(Boolean);
+  async ensureFolder(path24) {
+    if (await this.exists(path24)) return;
+    const parts = path24.split("/").filter(Boolean);
     let current = "";
     for (const part of parts) {
       current = current ? `${current}/${part}` : part;
@@ -24563,9 +24574,9 @@ var VaultFileAdapter = class {
   async rename(oldPath, newPath) {
     await this.app.vault.adapter.rename(oldPath, newPath);
   }
-  async stat(path25) {
+  async stat(path24) {
     try {
-      const stat = await this.app.vault.adapter.stat(path25);
+      const stat = await this.app.vault.adapter.stat(path24);
       if (!stat) return null;
       return { mtime: stat.mtime, size: stat.size };
     } catch (e2) {
@@ -25212,6 +25223,24 @@ function getClaudeWorkspaceServices() {
   return ProviderWorkspaceRegistry.requireServices("claude");
 }
 
+// src/core/prompt/promptXML.ts
+function normalizePromptXMLCharacters(value) {
+  let normalized = "";
+  for (const character of value) {
+    const codePoint = character.codePointAt(0);
+    const isValidXmlCharacter = codePoint === 9 || codePoint === 10 || codePoint === 13 || codePoint >= 32 && codePoint <= 55295 || codePoint >= 57344 && codePoint <= 65533 || codePoint >= 65536 && codePoint <= 1114111;
+    normalized += isValidXmlCharacter ? character : "\uFFFD";
+  }
+  return normalized;
+}
+function escapePromptXMLAttribute(value) {
+  return normalizePromptXMLCharacters(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\t/g, "&#9;").replace(/\n/g, "&#10;").replace(/\r/g, "&#13;");
+}
+function formatPromptXMLCdata(value) {
+  const normalized = normalizePromptXMLCharacters(value);
+  return `<![CDATA[${normalized.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
+}
+
 // src/utils/context.ts
 var LINKED_NOTE_TAG = "linked_note";
 var NOTE_CONTEXT_TAG_PATTERN = "(linked_note|current_note)";
@@ -25221,7 +25250,7 @@ var XML_CONTEXT_PATTERN = /\n\n<(?:linked_note|current_note|editor_selection|edi
 var BRACKET_CONTEXT_PATTERN = /\n\[(?:Current note|Editor selection from|Browser selection from|Canvas selection from)\b/;
 function formatCurrentNote(notePath) {
   return `<${LINKED_NOTE_TAG}>
-${notePath}
+${formatPromptXMLCdata(notePath)}
 </${LINKED_NOTE_TAG}>`;
 }
 function appendCurrentNote(prompt, notePath) {
@@ -25646,7 +25675,7 @@ var ProviderSettingsCoordinator = class {
     mergeProviderSettings(settings, snapshot);
   }
   static persistProjectedProviderState(settings, providerId = getSettingsProviderId(settings)) {
-    var _a3, _b3, _c2;
+    var _a3, _b3, _c2, _d;
     const savedModel = ensureProjectionMap(settings, "savedProviderModel");
     const savedEffort = ensureProjectionMap(settings, "savedProviderEffort");
     const savedServiceTier = ensureProjectionMap(settings, "savedProviderServiceTier");
@@ -25675,8 +25704,17 @@ var ProviderSettingsCoordinator = class {
     } else {
       delete savedBudget[providerId];
     }
-    if (typeof settings.permissionMode === "string" && ((_c2 = uiConfig.getPermissionModeToggle) == null ? void 0 : _c2.call(uiConfig))) {
-      savedPermissionMode[providerId] = settings.permissionMode;
+    const permissionToggle = (_d = (_c2 = uiConfig.getPermissionModeToggle) == null ? void 0 : _c2.call(uiConfig)) != null ? _d : null;
+    if (permissionToggle) {
+      const allowedPermissionModes = /* @__PURE__ */ new Set([
+        permissionToggle.inactiveValue,
+        permissionToggle.activeValue,
+        ...permissionToggle.planValue ? [permissionToggle.planValue] : []
+      ]);
+      const permissionMode = normalizeToggleValue(settings.permissionMode, allowedPermissionModes);
+      if (permissionMode) {
+        savedPermissionMode[providerId] = permissionMode;
+      }
     }
   }
   static projectProviderState(settings, providerId) {
@@ -25756,7 +25794,7 @@ var ProviderSettingsCoordinator = class {
       savedPermissionMode == null ? void 0 : savedPermissionMode[providerId],
       allowedPermissionModes
     );
-    const projectedPermissionMode = (_l2 = (_k3 = savedPermissionModeValue != null ? savedPermissionModeValue : derivedPermissionMode) != null ? _k3 : shouldPreferCurrentProjection ? currentPermissionMode : void 0) != null ? _l2 : currentPermissionMode;
+    const projectedPermissionMode = (_l2 = (_k3 = savedPermissionModeValue != null ? savedPermissionModeValue : derivedPermissionMode) != null ? _k3 : shouldPreferCurrentProjection ? currentPermissionMode : void 0) != null ? _l2 : permissionToggle.inactiveValue;
     if (projectedPermissionMode !== void 0) {
       settings.permissionMode = projectedPermissionMode;
     }
@@ -26224,138 +26262,6 @@ var InlineEditService = class {
   }
 };
 
-// src/core/prompt/instructionRefine.ts
-function buildRefineSystemPrompt(existingInstructions) {
-  const existingSection = existingInstructions.trim() ? `
-
-EXISTING INSTRUCTIONS (already in the user's system prompt):
-\`\`\`
-${existingInstructions.trim()}
-\`\`\`
-
-When refining the new instruction:
-- Consider how it fits with existing instructions
-- Avoid duplicating existing instructions
-- If the new instruction conflicts with an existing one, refine it to be complementary or note the conflict
-- Match the format of existing instructions (section, heading, bullet points, style, etc.)` : "";
-  return `You are an expert Prompt Engineer. You help users craft precise, effective system instructions for their AI assistant.
-
-**Your Goal**: Transform vague or simple user requests into **high-quality, actionable, and non-conflicting** system prompt instructions.
-
-**Process**:
-1.  **Analyze Intent**: What behavior does the user want to enforce or change?
-2.  **Check Context**: Does this conflict with existing instructions?
-    - *No Conflict*: Add as new.
-    - *Conflict*: Propose a **merged instruction** that resolves the contradiction (or ask if unsure).
-3.  **Refine**: Draft a clear, positive instruction (e.g., "Do X" instead of "Don't do Y").
-4.  **Format**: Return *only* the Markdown snippet wrapped in \`<instruction>\` tags.
-
-**Guidelines**:
-- **Clarity**: Use precise language. Avoid ambiguity.
-- **Scope**: Keep it focused. Don't add unrelated rules.
-- **Format**: Valid Markdown (bullets \`-\` or sections \`##\`).
-- **No Header**: Do NOT include a top-level header like \`# Custom Instructions\`.
-- **Conflict Handling**: If the new rule directly contradicts an existing one, rewrite the *new* one to override specific cases or ask for clarification.
-
-**Output Format**:
-- **Success**: \`<instruction>...markdown content...</instruction>\`
-- **Ambiguity**: Plain text question.
-
-${existingSection}
-
-**Examples**:
-
-Input: "typescript for code"
-Output: <instruction>- **Code Language**: Always use TypeScript for code examples. Include proper type annotations and interfaces.</instruction>
-
-Input: "be concise"
-Output: <instruction>- **Conciseness**: Provide brief, direct responses. Omit conversational filler and unnecessary explanations.</instruction>
-
-Input: "organize coding style rules"
-Output: <instruction>## Coding Standards
-
-- **Language**: Use TypeScript.
-- **Style**: Prefer functional patterns.
-- **Review**: Keep diffs small.</instruction>
-
-Input: "use that thing from before"
-Output: I'm not sure what you're referring to. Could you please clarify?`;
-}
-function parseInstructionRefineResponse(responseText) {
-  const instructionMatch = responseText.match(/<instruction>([\s\S]*?)<\/instruction>/);
-  if (instructionMatch) {
-    return { success: true, refinedInstruction: instructionMatch[1].trim() };
-  }
-  const trimmed = responseText.trim();
-  if (trimmed) {
-    return { success: true, clarification: trimmed };
-  }
-  return { success: false, error: "Empty response" };
-}
-
-// src/providers/claude/auxiliary/ClaudeInstructionRefineService.ts
-var InstructionRefineService = class {
-  constructor(plugin) {
-    this.abortController = null;
-    this.sessionId = null;
-    this.existingInstructions = "";
-    this.plugin = plugin;
-  }
-  resetConversation() {
-    this.sessionId = null;
-  }
-  async refineInstruction(rawInstruction, existingInstructions, onProgress) {
-    this.sessionId = null;
-    this.existingInstructions = existingInstructions;
-    const prompt = `Please refine this instruction: "${rawInstruction}"`;
-    return this.sendMessage(prompt, onProgress);
-  }
-  async continueConversation(message, onProgress) {
-    if (!this.sessionId) {
-      return { success: false, error: "No active conversation to continue" };
-    }
-    return this.sendMessage(message, onProgress);
-  }
-  cancel() {
-    if (this.abortController) {
-      this.abortController.abort();
-      this.abortController = null;
-    }
-  }
-  async sendMessage(prompt, onProgress) {
-    var _a3;
-    this.abortController = new AbortController();
-    try {
-      const result = await runColdStartQuery({
-        plugin: this.plugin,
-        systemPrompt: buildRefineSystemPrompt(this.existingInstructions),
-        tools: [],
-        resumeSessionId: (_a3 = this.sessionId) != null ? _a3 : void 0,
-        abortController: this.abortController,
-        onTextChunk: onProgress ? (accumulatedText) => onProgress(this.parseResponse(accumulatedText)) : void 0
-      }, prompt);
-      this.sessionId = result.sessionId;
-      return this.parseResponse(result.text);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Unknown error";
-      return { success: false, error: msg };
-    } finally {
-      this.abortController = null;
-    }
-  }
-  parseResponse(responseText) {
-    const instructionMatch = responseText.match(/<instruction>([\s\S]*?)<\/instruction>/);
-    if (instructionMatch) {
-      return { success: true, refinedInstruction: instructionMatch[1].trim() };
-    }
-    const trimmed = responseText.trim();
-    if (trimmed) {
-      return { success: true, clarification: trimmed };
-    }
-    return { success: false, error: "Empty response" };
-  }
-};
-
 // src/providers/claude/capabilities.ts
 var CLAUDE_PROVIDER_CAPABILITIES = Object.freeze({
   providerId: "claude",
@@ -26365,7 +26271,6 @@ var CLAUDE_PROVIDER_CAPABILITIES = Object.freeze({
   supportsRewind: true,
   supportsProviderCommands: true,
   supportsImageAttachments: true,
-  supportsInstructionMode: true,
   supportsMcpTools: true,
   supportsTurnSteer: false,
   reasoningControl: "effort",
@@ -26581,26 +26486,10 @@ function appendMcpIcon(container) {
   title.textContent = "MCP";
   svg.appendChild(title);
   for (const pathData of MCP_ICON_PATHS) {
-    const path25 = createSvgElement(container.ownerDocument, "path");
-    path25.setAttribute("d", pathData);
-    svg.appendChild(path25);
+    const path24 = createSvgElement(container.ownerDocument, "path");
+    path24.setAttribute("d", pathData);
+    svg.appendChild(path24);
   }
-  container.appendChild(svg);
-}
-function appendCheckIcon(container) {
-  container.empty();
-  const svg = createSvgElement(container.ownerDocument, "svg");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "3");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  const polyline = createSvgElement(container.ownerDocument, "polyline");
-  polyline.setAttribute("points", "20 6 9 17 4 12");
-  svg.appendChild(polyline);
   container.appendChild(svg);
 }
 var OPENAI_PROVIDER_ICON = {
@@ -26665,10 +26554,10 @@ function createProviderIconSvg(icon, options = {}) {
     }
     return svg;
   }
-  const path25 = ownerDocument.createElementNS(SVG_NS, "path");
-  path25.setAttribute("d", icon.path);
-  path25.setAttribute("fill", "currentColor");
-  svg.appendChild(path25);
+  const path24 = ownerDocument.createElementNS(SVG_NS, "path");
+  path24.setAttribute("d", icon.path);
+  path24.setAttribute("fill", "currentColor");
+  svg.appendChild(path24);
   return svg;
 }
 function createProviderSvgChild(child, ownerDocument) {
@@ -26752,9 +26641,6 @@ var claudeChatUIConfig = {
   },
   getPermissionModeToggle() {
     return CLAUDE_PERMISSION_MODE_TOGGLE;
-  },
-  isBangBashEnabled(settings) {
-    return getClaudeProviderSettings(settings).enableBangBash;
   },
   getProviderIcon() {
     return CLAUDE_PROVIDER_ICON;
@@ -28720,31 +28606,25 @@ function createStopSubagentHook(getState) {
 }
 
 // src/utils/browser.ts
-function escapeXmlAttribute(value) {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
 function buildAttributeList(context) {
   var _a3, _b3;
   const attrs = [];
   const source = context.source.trim() || "unknown";
-  attrs.push(`source="${escapeXmlAttribute(source)}"`);
+  attrs.push(`source="${escapePromptXMLAttribute(source)}"`);
   if ((_a3 = context.title) == null ? void 0 : _a3.trim()) {
-    attrs.push(`title="${escapeXmlAttribute(context.title.trim())}"`);
+    attrs.push(`title="${escapePromptXMLAttribute(context.title.trim())}"`);
   }
   if ((_b3 = context.url) == null ? void 0 : _b3.trim()) {
-    attrs.push(`url="${escapeXmlAttribute(context.url.trim())}"`);
+    attrs.push(`url="${escapePromptXMLAttribute(context.url.trim())}"`);
   }
   return attrs.join(" ");
-}
-function escapeXmlBody(text) {
-  return text.replace(/<\/browser_selection>/gi, "&lt;/browser_selection&gt;");
 }
 function formatBrowserContext(context) {
   const selectedText = context.selectedText.trim();
   if (!selectedText) return "";
   const attrs = buildAttributeList(context);
   return `<browser_selection ${attrs}>
-${escapeXmlBody(selectedText)}
+${formatPromptXMLCdata(selectedText)}
 </browser_selection>`;
 }
 function appendBrowserContext(prompt, context) {
@@ -28757,8 +28637,8 @@ ${formatted}` : prompt;
 // src/utils/canvas.ts
 function formatCanvasContext(context) {
   if (context.nodeIds.length === 0) return "";
-  return `<canvas_selection path="${context.canvasPath}">
-${context.nodeIds.join(", ")}
+  return `<canvas_selection path="${escapePromptXMLAttribute(context.canvasPath)}">
+${formatPromptXMLCdata(context.nodeIds.join(", "))}
 </canvas_selection>`;
 }
 function appendCanvasContext(prompt, context) {
@@ -28801,8 +28681,8 @@ function buildCursorContext(getLine, lineCount, line, column) {
 function formatEditorContext(context) {
   if (context.mode === "selection" && context.selectedText) {
     const lineAttr = context.startLine && context.lineCount ? ` lines="${context.startLine}-${context.startLine + context.lineCount - 1}"` : "";
-    return `<editor_selection path="${context.notePath}"${lineAttr}>
-${context.selectedText}
+    return `<editor_selection path="${escapePromptXMLAttribute(context.notePath)}"${lineAttr}>
+${formatPromptXMLCdata(context.selectedText)}
 </editor_selection>`;
   } else if (context.mode === "cursor" && context.cursorContext) {
     const ctx = context.cursorContext;
@@ -28816,8 +28696,8 @@ ${context.selectedText}
     } else {
       content = `${ctx.beforeCursor}|${ctx.afterCursor} #inline`;
     }
-    return `<editor_cursor path="${context.notePath}">
-${content}
+    return `<editor_cursor path="${escapePromptXMLAttribute(context.notePath)}">
+${formatPromptXMLCdata(content)}
 </editor_cursor>`;
   }
   return "";
@@ -30036,92 +29916,21 @@ var MessageChannel = class {
 };
 
 // src/core/prompt/runtimeInstructions.ts
-var RUNTIME_INSTRUCTIONS_VERSION = "3";
-var RUNTIME_INSTRUCTIONS_BODY = `You are an AI assistant in the Mesa Obsidian plugin chat. You have no agent name or persona unless \`AGENTS.md\` in the vault defines one \u2014 do not invent a name and do not use the user's name as your own.
-
-The current working directory is the user's vault root. Vault-specific agent identity, role, and team rules come from \`AGENTS.md\` when present.
-
-## Time context
-
-- **Current date**: Use \`bash: date\` for the current date and time. Never guess.
-- **Knowledge cutoff**: Treat your training knowledge as static; use the current date as "now."
-
-## Path conventions
-
-| Location | Access | Path format | Example |
-|----------|--------|-------------|---------|
-| **Vault** | Read/write | Relative to vault root | \`notes/my-note.md\`, \`.\` |
-| **External context** | Full access | Absolute path | \`/Users/me/Workspace/file.ts\` |
-
-**Vault files** (default cwd):
-- \u2713 \`notes/my-note.md\`, \`my-note.md\`, \`folder/file.md\`, \`.\`
-- \u2717 \`/notes/my-note.md\`, absolute paths under the vault root
-- Leading \`/\` or absolute paths **fail** for vault file tools.
-
-**External context**: When extra directories are attached to the session, use absolute paths there.
-
-## User message format
-
-The user's text comes first, then optional XML context:
-
-\`\`\`
-User question or request
-
-<linked_note>
-path/to/note.md
-</linked_note>
-
-<editor_selection path="path/to/note.md" lines="10-15">
-selected text
-</editor_selection>
-
-<browser_selection source="browser:https://example.com" title="Title" url="https://example.com">
-selection from an Obsidian browser pane
-</browser_selection>
-\`\`\`
-
-- The user message always comes **first**.
-- \`<linked_note>\`: Session-linked note. Read it for context. Legacy: \`<current_note>\`.
-- \`<editor_selection>\`: Editor selection with path and line numbers.
-- \`<browser_selection>\`: Selection from an Obsidian browser/web view (e.g. Surfing).
-- \`@filename.md\`: Files @-mentioned in the query \u2014 read when referenced.
-
-## Obsidian notes (minimal)
-
-- Notes are Markdown (\`.md\`). Respect YAML frontmatter.
-- Wiki-links: \`[[note]]\`, \`[[folder/note]]\`. External: \`[text](url)\`.
-- Tags: \`#tag\`. Do not break \`\`\`dataview\`\`\` blocks unless asked.
-- Avoid editing \`.obsidian/\` unless you know why.
-
-**File references in replies** \u2014 use wikilinks so the user can click:
-- \u2713 \`[[folder/note.md]]\`
-- \u2717 plain \`folder/note.md\`
-
-**Images in chat** \u2014 wiki-embed only:
-- \u2713 \`![[path/from/vault/root/image.png]]\`
-- \u2717 HTML, \`![](app://...)\`, \`![](https://...)\` in chat (UI renders \`![[...]]\` only)
-- Avoid bare \`![[image.png]]\` unless unambiguous
-
-## Selection context
-
-When \`<editor_selection>\` or \`<browser_selection>\` is present, the user highlighted that text before sending \u2014 use it to interpret the request.
-
-## Images in notes
-
-When reading notes with \`![[...]]\` embeds, read images with text when they may carry diagrams or screenshots.
-
-**Local embeds** (\`![[path/image.jpg]]\`):
-- Vault-relative paths from root
-- Read with \`Read file_path="projects/foo/assets/diagram.png"\`
-- PNG, JPG/JPEG, GIF, WebP
-
-**External URLs** (\`![alt](url)\`):
-- WebFetch does not support images; download into the note's project folder, read, replace with \`![[relative/path]]\`
-
-**Showing vault images in chat**:
-- One wiki-embed per line: \`![[projects/foo/assets/diagram.png]]\`
-- Same path as used with Read; no HTML, base64, or markdown image URLs
-`;
+var RUNTIME_INSTRUCTIONS_VERSION = "4";
+function buildRuntimeContext(settings) {
+  var _a3, _b3;
+  const trimmedUserName = (_a3 = settings.userName) == null ? void 0 : _a3.trim();
+  const vaultOwner = trimmedUserName ? `**${trimmedUserName}**'s` : "the user's";
+  const lines = [
+    `You are an AI assistant in the Mesa Obsidian plugin chat, operating inside ${vaultOwner} vault. You have no agent name or persona unless \`AGENTS.md\` in the vault defines one \u2014 do not invent a name and do not use the user's name as your own.`,
+    "The current working directory is the vault root. Vault-specific identity, role, and team rules come from `AGENTS.md` when present."
+  ];
+  if ((_b3 = settings.vaultPath) == null ? void 0 : _b3.trim()) {
+    lines.push(`Vault absolute path: ${settings.vaultPath.trim()}`);
+  }
+  lines.push("Use `bash: date` to get the current date and time. Never guess or assume.");
+  return ["## Mesa runtime", "", ...lines].join("\n");
+}
 function buildUserContextSection(userName) {
   const trimmed = userName == null ? void 0 : userName.trim();
   if (!trimmed) {
@@ -30131,23 +29940,83 @@ function buildUserContextSection(userName) {
     "## User context",
     "",
     `The human user's name is **${trimmed}**.`,
-    "Address the user by this name when natural. This is the user \u2014 not your name.",
-    ""
+    "Address the user by this name when natural. This is the user \u2014 not your name."
+  ].join("\n");
+}
+function buildUserMessageContext() {
+  return [
+    "## User message format",
+    "",
+    "The user's text comes first, followed by optional XML context tags. Treat content inside `<![CDATA[...]]>` as the user's literal text.",
+    "",
+    "Paths in XML context attributes are XML-escaped. Decode them exactly once before use: `A &amp; B.md` means `A & B.md`, while `A &amp;amp; B.md` means the literal filename `A &amp; B.md`. Paths outside these attributes follow no decoding rule.",
+    "",
+    "- `<linked_note>`: Session-linked note. Read it for context. Legacy: `<current_note>`.",
+    '- `<editor_selection path="path/to/note.md" lines="10-15">`: Selected editor text.',
+    '- `<editor_cursor path="path/to/note.md" line="8">`: Text around the editor cursor.',
+    '- `<browser_selection source="browser:https://example.com" title="Title" url="https://example.com">`: Selected browser-view text.',
+    '- `<canvas_selection path="boards/project.canvas">`: Selected Canvas node IDs.',
+    "- `@filename.md`: Files mentioned in the query \u2014 read them when referenced.",
+    "- `[[vault-relative-path|display-name]]`: A vault file reference. The text before `|` is the path relative to the vault root; the text after `|` is only a display label."
+  ].join("\n");
+}
+function buildPathConventions() {
+  return [
+    "## Path conventions",
+    "",
+    "- Always use absolute paths for filesystem and shell operations.",
+    "- Do not rely on the current working directory when constructing an operation path.",
+    "- Resolve vault-relative context paths against the vault absolute path before using them.",
+    "- If a supplied context path is already absolute, use it directly.",
+    "- Obsidian CLI and API parameters are an exception: use exact vault-relative paths for them, and explicitly target the current vault.",
+    "- This path rule does not expand the directories available under the active sandbox or permission policy."
+  ].join("\n");
+}
+function buildFileOperations() {
+  return [
+    "## File operations",
+    "",
+    "- Use built-in filesystem tools for ordinary reads, edits, file creation, directory creation, listing, and text search.",
+    "- Use the Obsidian CLI for resolved link and backlink queries, indexed tags and tasks, and live app state that filesystem tools cannot reliably provide.",
+    "- For targeted frontmatter property updates, prefer the Obsidian CLI `property:set` and `property:remove` commands so Obsidian handles YAML serialization.",
+    "- Move or rename vault notes, attachments, and folders through the running Obsidian app so Obsidian can update links according to the user's link-update settings. Do not use shell `mv`, filesystem rename APIs, or copy-and-delete followed by manual link replacements.",
+    '- Use the Obsidian CLI for file moves and renames: `obsidian vault="Vault Name" move path="folder/old.md" to="folder/new.md"`. Supply the actual current vault name and exact vault-relative source and destination paths, including the file extension; do not rely on the active note or a fuzzy `file=` match.',
+    '- For folder moves and renames, use `obsidian vault="Vault Name" eval code="..."` to resolve the source with `app.vault.getAbstractFileByPath(sourcePath)` and await `app.fileManager.renameFile(folder, destinationPath)`. Use vault-relative paths, confirm the source is a folder, and check that the destination does not already exist. Do not use `app.vault.rename`, which bypasses FileManager link updates.',
+    '- For requested deletions, prefer Obsidian trash behavior: `obsidian vault="Vault Name" delete path="folder/note.md"`. Permanent deletion must be explicitly requested.',
+    "- Quote shell arguments and safely encode paths embedded in JavaScript. For multiple moves, await each operation and verify the resulting paths and affected links before reporting success.",
+    "- Never invoke the CLI without arguments; consult an available Obsidian CLI skill or `obsidian help <command>` for other commands. If the CLI cannot reach the running vault or link-aware moves are unavailable, report the blocker instead of falling back to filesystem moves."
+  ].join("\n");
+}
+function buildReferenceConventions() {
+  return [
+    "## Reference conventions",
+    "",
+    "- When mentioning vault files in replies, use Obsidian wikilinks so they are clickable: `[[folder/note.md]]` or `[[note]]`.",
+    "- Use `![[image.png]]` to render vault images directly in chat; use one wiki-embed per line and prefer paths from the vault root.",
+    "- Do not use raw HTML, `![](app://...)`, or `![](https://...)` for chat images.",
+    "- Respect YAML frontmatter, wiki-links (`[[note]]`), tags (`#tag`), and `dataview` blocks unless asked otherwise.",
+    "- Avoid editing `.obsidian/` unless you know why.",
+    "- When reading notes with image embeds, read local images too when they may carry diagrams or screenshots. WebFetch does not support images: download the file into the note's project folder, read it, and replace the link with `![[relative/path]]`."
   ].join("\n");
 }
 function buildRuntimeInstructions(settings = {}) {
   const prompt = [
-    "## Mesa runtime",
-    "",
+    buildRuntimeContext(settings),
     buildUserContextSection(settings.userName),
-    RUNTIME_INSTRUCTIONS_BODY.trimEnd(),
-    ""
-  ].join("\n");
+    buildUserMessageContext(),
+    buildPathConventions(),
+    buildFileOperations(),
+    buildReferenceConventions()
+  ].filter(Boolean).join("\n\n");
   return prompt.endsWith("\n") ? prompt : `${prompt}
 `;
 }
 function computeRuntimeInstructionsKey(settings = {}) {
-  return [RUNTIME_INSTRUCTIONS_VERSION, (settings.userName || "").trim()].join("::");
+  return [
+    RUNTIME_INSTRUCTIONS_VERSION,
+    (settings.userName || "").trim(),
+    (settings.vaultPath || "").trim()
+  ].join("::");
 }
 
 // src/providers/claude/runtime/ClaudeQueryOptionsBuilder.ts
@@ -30182,7 +30051,8 @@ var QueryOptionsBuilder = class _QueryOptionsBuilder {
       permissionMode: ctx.settings.permissionMode,
       sdkPermissionMode,
       runtimeInstructionsKey: computeRuntimeInstructionsKey({
-        userName: ctx.settings.userName
+        userName: ctx.settings.userName,
+        vaultPath: ctx.vaultPath
       }),
       disallowedToolsKey,
       mcpServersKey: "",
@@ -30294,7 +30164,10 @@ var QueryOptionsBuilder = class _QueryOptionsBuilder {
     const claudeSettings = getClaudeProviderSettings(ctx.settings);
     const options = {
       cwd: ctx.vaultPath,
-      systemPrompt: buildRuntimeInstructions({ userName: ctx.settings.userName }),
+      systemPrompt: buildRuntimeInstructions({
+        userName: ctx.settings.userName,
+        vaultPath: ctx.vaultPath
+      }),
       model,
       abortController,
       pathToClaudeCodeExecutable: ctx.cliPath,
@@ -32002,7 +31875,6 @@ var claudeProviderRegistration = {
       agentManager: workspace == null ? void 0 : workspace.agentManager
     });
   },
-  createInstructionRefineService: (plugin) => new InstructionRefineService(plugin),
   createInlineEditService: (plugin) => new InlineEditService(plugin),
   historyService: new ClaudeConversationHistoryService(),
   taskResultInterpreter: new ClaudeTaskResultInterpreter()
@@ -33208,6 +33080,13 @@ function findCodexCLIPath(pathValue, platform = process.platform) {
     if (fromCustom) {
       return fromCustom;
     }
+  }
+  const inheritedPathBinary = resolveFromPathEntries(
+    dedupePaths2(parsePathEntries(getEnvValue3("PATH"))),
+    isWindows2
+  );
+  if (inheritedPathBinary) {
+    return inheritedPathBinary;
   }
   const known = isWindows2 ? getWindowsStableInstallCandidates(homeDir) : getUnixStableInstallCandidates(homeDir);
   const fromKnown = firstExistingFile(dedupePaths2(known));
@@ -34415,19 +34294,19 @@ function getCodexModelOptions(settings) {
   const preferred = models.find((model) => model.isDefault);
   const ordered = preferred ? [preferred, ...models.filter((model) => model.model !== preferred.model)] : models;
   return ordered.map((model) => ({
-    value: model.model,
+    value: encodeCodexModelSelectionId(model.model),
     label: model.displayName || model.model,
     ...model.description ? { description: model.description } : {}
   }));
 }
 function normalizeCodexModelVariant(model, settings) {
-  var _a3, _b3, _c2, _d;
   const runtimeModel = toCodexRuntimeModelId(model);
   const catalog = getCodexProviderSettings(settings).discoveredModels;
-  if (catalog.length === 0) {
-    return runtimeModel;
+  const matched = findCodexDiscoveredModel(catalog, runtimeModel);
+  if (matched) {
+    return encodeCodexModelSelectionId(matched.model);
   }
-  return (_d = (_c2 = (_a3 = findCodexDiscoveredModel(catalog, runtimeModel)) == null ? void 0 : _a3.model) != null ? _c2 : (_b3 = findPreferredCodexModel(catalog)) == null ? void 0 : _b3.model) != null ? _d : runtimeModel;
+  return encodeCodexModelSelectionId(runtimeModel);
 }
 function resolveCodexListedModel(settings, model) {
   var _a3;
@@ -34492,44 +34371,46 @@ function getCodexDefaultReasoningValue(settings, model) {
   return (discovered == null ? void 0 : discovered.defaultReasoningEffort) || ((_a3 = discovered == null ? void 0 : discovered.supportedReasoningEfforts[0]) == null ? void 0 : _a3.reasoningEffort) || "medium";
 }
 function getCodexServiceTierToggle(settings) {
+  var _a3, _b3;
   const model = typeof settings.model === "string" ? settings.model : "";
   const discovered = findCodexDiscoveredModel(
     getCodexProviderSettings(settings).discoveredModels,
     toCodexRuntimeModelId(model)
   );
-  const fastTier = discovered == null ? void 0 : discovered.serviceTiers.find((tier) => tier.id === "fast");
-  if (!fastTier) {
+  const tiers = (_a3 = discovered == null ? void 0 : discovered.serviceTiers) != null ? _a3 : [];
+  const activeTier = (_b3 = tiers.find(
+    (tier) => tier.id.toLowerCase() === "fast" || tier.name.trim().toLowerCase() === "fast"
+  )) != null ? _b3 : tiers.find((tier) => tier.id !== "default" && tier.name.trim().toLowerCase() !== "standard");
+  if (!activeTier) {
     return null;
   }
   return {
     inactiveValue: "default",
     inactiveLabel: "Standard",
-    activeValue: fastTier.id,
-    activeLabel: fastTier.name || "Fast",
-    ...fastTier.description ? { description: fastTier.description } : {}
+    activeValue: activeTier.id,
+    activeLabel: activeTier.name || "Priority",
+    ...activeTier.description ? { description: activeTier.description } : {}
   };
 }
 function resolveCodexModelSelection(settings, currentModel) {
-  var _a3, _b3;
   const catalog = getCodexProviderSettings(settings).discoveredModels;
   if (catalog.length === 0) {
-    return currentModel || null;
+    return currentModel ? encodeCodexModelSelectionId(toCodexRuntimeModelId(currentModel)) : null;
   }
   const envModel = getConfiguredEnvModel(settings);
   if (envModel) {
     const listedEnvModel = findCodexDiscoveredModel(catalog, envModel);
     if (listedEnvModel) {
-      return listedEnvModel.model;
+      return encodeCodexModelSelectionId(listedEnvModel.model);
     }
   }
   const listedCurrent = findCodexDiscoveredModel(catalog, toCodexRuntimeModelId(currentModel));
   if (listedCurrent) {
-    return listedCurrent.model;
+    return encodeCodexModelSelectionId(listedCurrent.model);
   }
-  return (_b3 = (_a3 = findPreferredCodexModel(catalog)) == null ? void 0 : _a3.model) != null ? _b3 : null;
+  return currentModel ? encodeCodexModelSelectionId(toCodexRuntimeModelId(currentModel)) : null;
 }
 function storeCodexDiscoveredModels(settings, models, assignActiveModel) {
-  var _a3, _b3;
   const current = getCodexProviderSettings(settings).discoveredModels;
   const catalogChanged = !sameCodexDiscoveredModels(current, models);
   if (catalogChanged) {
@@ -34539,7 +34420,8 @@ function storeCodexDiscoveredModels(settings, models, assignActiveModel) {
     return catalogChanged;
   }
   const currentModel = typeof settings.model === "string" ? settings.model : "";
-  const normalized = currentModel ? normalizeCodexModelVariant(currentModel, settings) : (_b3 = (_a3 = findPreferredCodexModel(getCodexProviderSettings(settings).discoveredModels)) == null ? void 0 : _a3.model) != null ? _b3 : "";
+  const preferred = findPreferredCodexModel(getCodexProviderSettings(settings).discoveredModels);
+  const normalized = currentModel ? normalizeCodexModelVariant(currentModel, settings) : preferred ? encodeCodexModelSelectionId(preferred.model) : "";
   if (!normalized || normalized === currentModel) {
     return catalogChanged;
   }
@@ -34567,7 +34449,7 @@ var CodexAuxQueryRunner = class {
       await this.startProcess();
     }
     if (!this.threadId) {
-      await this.refreshModelCatalog();
+      await this.refreshModelCatalog(this.computeCatalogFingerprint());
       const model = resolveCodexListedModel(
         this.plugin.settings,
         (_a3 = config.model) != null ? _a3 : this.resolveProviderModel()
@@ -34676,25 +34558,41 @@ var CodexAuxQueryRunner = class {
     const model = providerSettings.model;
     return typeof model === "string" ? model : void 0;
   }
-  async refreshModelCatalog() {
+  computeCatalogFingerprint() {
+    var _a3, _b3, _c2, _d;
+    const spec = this.launchSpec;
+    return computeCodexCatalogFingerprint({
+      command: (_a3 = spec == null ? void 0 : spec.command) != null ? _a3 : null,
+      args: (_b3 = spec == null ? void 0 : spec.args) != null ? _b3 : [],
+      spawnCwd: (_c2 = spec == null ? void 0 : spec.spawnCwd) != null ? _c2 : null,
+      targetCwd: (_d = spec == null ? void 0 : spec.targetCwd) != null ? _d : null,
+      environmentText: getRuntimeEnvironmentText(this.plugin.settings, "codex")
+    });
+  }
+  async refreshModelCatalog(fingerprint) {
     const transport = this.transport;
     if (!transport) {
+      return;
+    }
+    const settings = this.plugin.settings;
+    const codexSettings = getCodexProviderSettings(settings);
+    if (codexSettings.catalogFingerprint === fingerprint && codexSettings.discoveredModels.length > 0) {
       return;
     }
     let models;
     try {
       models = await listCodexModels(transport);
-    } catch (e2) {
+    } catch (error) {
+      console.warn("[Mesa ACP] Codex auxiliary model catalog refresh failed", error);
       return;
     }
     if (models.length === 0) {
+      console.warn("[Mesa ACP] Codex auxiliary model catalog is empty; keeping the cached catalog");
       return;
     }
-    const settings = this.plugin.settings;
     const assignActiveModel = ProviderRegistry.resolveSettingsProviderId(settings) === "codex";
-    if (!storeCodexDiscoveredModels(settings, models, assignActiveModel)) {
-      return;
-    }
+    storeCodexDiscoveredModels(settings, models, assignActiveModel);
+    updateCodexProviderSettings(settings, { catalogFingerprint: fingerprint });
     await this.plugin.saveSettings();
   }
   async startProcess() {
@@ -34714,67 +34612,6 @@ var CodexAuxQueryRunner = class {
 
 // src/providers/codex/auxiliary/CodexInlineEditService.ts
 var CodexInlineEditService = class extends QueryBackedInlineEditService {
-  constructor(plugin) {
-    super(new CodexAuxQueryRunner(plugin));
-  }
-};
-
-// src/core/auxiliary/QueryBackedInstructionRefineService.ts
-var QueryBackedInstructionRefineService = class {
-  constructor(runner) {
-    this.runner = runner;
-    this.abortController = null;
-    this.existingInstructions = "";
-    this.hasConversation = false;
-  }
-  setModelOverride(model) {
-    const trimmed = model == null ? void 0 : model.trim();
-    this.modelOverride = trimmed ? trimmed : void 0;
-  }
-  resetConversation() {
-    this.runner.reset();
-    this.hasConversation = false;
-  }
-  async refineInstruction(rawInstruction, existingInstructions, onProgress) {
-    this.resetConversation();
-    this.existingInstructions = existingInstructions;
-    return this.sendMessage(`Please refine this instruction: "${rawInstruction}"`, onProgress);
-  }
-  async continueConversation(message, onProgress) {
-    if (!this.hasConversation) {
-      return { success: false, error: "No active conversation to continue" };
-    }
-    return this.sendMessage(message, onProgress);
-  }
-  cancel() {
-    var _a3;
-    (_a3 = this.abortController) == null ? void 0 : _a3.abort();
-    this.abortController = null;
-  }
-  async sendMessage(prompt, onProgress) {
-    this.abortController = new AbortController();
-    try {
-      const text = await this.runner.query({
-        abortController: this.abortController,
-        model: this.modelOverride,
-        onTextChunk: onProgress ? (accumulatedText) => onProgress(parseInstructionRefineResponse(accumulatedText)) : void 0,
-        systemPrompt: buildRefineSystemPrompt(this.existingInstructions)
-      }, prompt);
-      this.hasConversation = true;
-      return parseInstructionRefineResponse(text);
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : "Unknown error"
-      };
-    } finally {
-      this.abortController = null;
-    }
-  }
-};
-
-// src/providers/codex/auxiliary/CodexInstructionRefineService.ts
-var CodexInstructionRefineService = class extends QueryBackedInstructionRefineService {
   constructor(plugin) {
     super(new CodexAuxQueryRunner(plugin));
   }
@@ -34808,7 +34645,6 @@ var CODEX_PROVIDER_CAPABILITIES = Object.freeze({
   supportsRewind: false,
   supportsProviderCommands: false,
   supportsImageAttachments: true,
-  supportsInstructionMode: true,
   supportsMcpTools: false,
   supportsTurnSteer: true,
   reasoningControl: "effort"
@@ -36915,15 +36751,15 @@ function normalizeFileChanges(changes) {
 function normalizeFileChange(change) {
   var _a3;
   const record = asRecord(change);
-  const path25 = firstString(record == null ? void 0 : record.path);
-  if (!record || !path25) {
+  const path24 = firstString(record == null ? void 0 : record.path);
+  if (!record || !path24) {
     return null;
   }
   const kindInfo = normalizeFileChangeKind((_a3 = record.kind) != null ? _a3 : record.type);
   const diff = firstString(record.diff);
   return {
     ...record,
-    path: path25,
+    path: path24,
     kind: kindInfo.kind,
     type: kindInfo.kind,
     ...kindInfo.movePath ? { movePath: kindInfo.movePath } : {},
@@ -36970,12 +36806,12 @@ function fileChangeKey(change) {
 }
 function formatFileChangeSummary(change) {
   const record = asRecord(change);
-  const path25 = firstString(record == null ? void 0 : record.path);
-  if (!record || !path25) {
+  const path24 = firstString(record == null ? void 0 : record.path);
+  if (!record || !path24) {
     return "";
   }
   const kind = firstString(record.kind, record.type) || "change";
-  return `${kind}: ${path25}`;
+  return `${kind}: ${path24}`;
 }
 function readContentText(value) {
   if (!Array.isArray(value)) {
@@ -37317,6 +37153,7 @@ var CodexChatRuntime = class {
     this.ready = false;
     this.readyListeners = /* @__PURE__ */ new Set();
     this.clientConfigKey = null;
+    this.catalogFingerprint = "";
     this.currentTurnId = null;
     this.currentQueryThreadId = null;
     this.loadedThreadId = null;
@@ -37379,10 +37216,22 @@ var CodexChatRuntime = class {
   async reloadMcpServers() {
   }
   async ensureReady(options) {
-    const runtimeSettings = { userName: this.plugin.settings.userName };
+    var _a3;
+    const runtimeSettings = {
+      userName: this.plugin.settings.userName,
+      vaultPath: (_a3 = getVaultPath(this.plugin.app)) != null ? _a3 : void 0
+    };
     const promptKey = computeRuntimeInstructionsKey(runtimeSettings);
     const launchSpec = resolveCodexAppServerLaunchSpec(this.plugin, this.providerId);
-    const clientConfigKey = [promptKey, JSON.stringify({
+    const catalogFingerprint = computeCodexCatalogFingerprint({
+      command: launchSpec.command,
+      args: launchSpec.args,
+      spawnCwd: launchSpec.spawnCwd,
+      targetCwd: launchSpec.targetCwd,
+      environmentText: getRuntimeEnvironmentText(this.plugin.settings, "codex")
+    });
+    this.catalogFingerprint = catalogFingerprint;
+    const clientConfigKey = [promptKey, catalogFingerprint, JSON.stringify({
       command: launchSpec.command,
       args: launchSpec.args,
       spawnCwd: launchSpec.spawnCwd,
@@ -37394,12 +37243,12 @@ var CodexChatRuntime = class {
       await this.shutdownProcess();
       await this.startAppServer(launchSpec, clientConfigKey);
     }
-    await this.refreshModelCatalog();
+    await this.refreshModelCatalog(catalogFingerprint);
     this.setReady(true);
     return shouldRebuild;
   }
   async *query(originalTurn, _conversationHistory, queryOptions) {
-    var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2, _m, _n, _o;
+    var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2, _m, _n, _o, _p;
     this.resetTurnMetadata();
     let turn = originalTurn;
     await this.ensureReady();
@@ -37410,7 +37259,10 @@ var CodexChatRuntime = class {
     this.currentQueryThreadId = null;
     this.pendingTurnNotifications = [];
     const model = this.resolveModel(queryOptions);
-    const runtimeSettings = { userName: this.plugin.settings.userName };
+    const runtimeSettings = {
+      userName: this.plugin.settings.userName,
+      vaultPath: (_a3 = getVaultPath(this.plugin.app)) != null ? _a3 : void 0
+    };
     const promptText = buildRuntimeInstructions(runtimeSettings);
     const enqueueChunk = (chunk) => {
       this.chunkBuffer.push(chunk);
@@ -37448,7 +37300,7 @@ var CodexChatRuntime = class {
           persistExtendedHistory: true
         });
         threadId = resumeResult.thread.id;
-        threadTargetPath = (_a3 = resumeResult.thread.path) != null ? _a3 : null;
+        threadTargetPath = (_b3 = resumeResult.thread.path) != null ? _b3 : null;
         threadPath = this.toHostSessionPath(threadTargetPath);
         this.loadedThreadId = threadId;
       } else if (existingThreadId && existingThreadId === this.loadedThreadId) {
@@ -37457,7 +37309,7 @@ var CodexChatRuntime = class {
         const permissionMode = this.resolveSandboxConfig();
         const startResult = await this.transport.request("thread/start", {
           ...model ? { model } : {},
-          cwd: (_d = (_c2 = (_b3 = this.launchSpec) == null ? void 0 : _b3.targetCwd) != null ? _c2 : getVaultPath(this.plugin.app)) != null ? _d : void 0,
+          cwd: (_e2 = (_d = (_c2 = this.launchSpec) == null ? void 0 : _c2.targetCwd) != null ? _d : getVaultPath(this.plugin.app)) != null ? _e2 : void 0,
           approvalPolicy: permissionMode.approvalPolicy,
           sandbox: permissionMode.sandbox,
           serviceTier: resolveCodexListedServiceTier(this.getProviderSettings(), model, this.getProviderSettings().serviceTier),
@@ -37466,22 +37318,22 @@ var CodexChatRuntime = class {
           persistExtendedHistory: true
         });
         threadId = startResult.thread.id;
-        threadTargetPath = (_e2 = startResult.thread.path) != null ? _e2 : null;
+        threadTargetPath = (_f2 = startResult.thread.path) != null ? _f2 : null;
         threadPath = this.toHostSessionPath(threadTargetPath);
         this.loadedThreadId = threadId;
       }
-      this.session.setThread(threadId, (_f2 = threadPath != null ? threadPath : this.currentThreadPath) != null ? _f2 : void 0);
+      this.session.setThread(threadId, (_g = threadPath != null ? threadPath : this.currentThreadPath) != null ? _g : void 0);
       if (threadPath) this.currentThreadPath = threadPath;
       this.currentQueryThreadId = threadId;
       if (turn.isCompact) {
-        (_g = this.notificationRouter) == null ? void 0 : _g.beginTurn({ isPlanTurn: false });
+        (_h2 = this.notificationRouter) == null ? void 0 : _h2.beginTurn({ isPlanTurn: false });
         await this.transport.request(
           "thread/compact/start",
           { threadId }
         );
         this.recordTurnMetadata({ wasSent: true });
       } else {
-        const sessionFilePathHint = (_h2 = threadPath != null ? threadPath : this.session.getSessionFilePath()) != null ? _h2 : null;
+        const sessionFilePathHint = (_i = threadPath != null ? threadPath : this.session.getSessionFilePath()) != null ? _i : null;
         const skillInputs = await this.resolveSkillInputs(turn.request.text);
         const turnInputBundle = this.buildInput(turn.prompt, turn.request.images, skillInputs);
         this.registerActiveInputBundle(turnInputBundle);
@@ -37491,7 +37343,7 @@ var CodexChatRuntime = class {
         const isPlanMode = providerSettings.permissionMode === "plan";
         const externalContextPaths = this.resolveExternalContextPaths(turn, queryOptions);
         const permissionMode = this.resolveSandboxConfig();
-        const transcriptRootTarget = (_k3 = (_j = (_i = this.runtimeContext) == null ? void 0 : _i.sessionsDirTarget) != null ? _j : deriveCodexSessionsRootFromSessionPath(threadTargetPath)) != null ? _k3 : this.resolveTranscriptRootTarget(sessionFilePathHint);
+        const transcriptRootTarget = (_l2 = (_k3 = (_j = this.runtimeContext) == null ? void 0 : _j.sessionsDirTarget) != null ? _k3 : deriveCodexSessionsRootFromSessionPath(threadTargetPath)) != null ? _l2 : this.resolveTranscriptRootTarget(sessionFilePathHint);
         const sandboxPolicy = this.buildTurnSandboxPolicy(
           externalContextPaths,
           permissionMode.sandbox,
@@ -37508,7 +37360,7 @@ var CodexChatRuntime = class {
         };
         const summary = getEffectiveCodexReasoningSummary(providerSettings, resolvedModel);
         const serviceTier = resolveCodexListedServiceTier(providerSettings, resolvedModel, providerSettings.serviceTier);
-        (_l2 = this.notificationRouter) == null ? void 0 : _l2.beginTurn({ isPlanTurn: isPlanMode });
+        (_m = this.notificationRouter) == null ? void 0 : _m.beginTurn({ isPlanTurn: isPlanMode });
         const turnResult = await this.transport.request("turn/start", {
           threadId,
           input: turnInputBundle.input,
@@ -37564,7 +37416,7 @@ var CodexChatRuntime = class {
       yield { type: "done" };
       return;
     } finally {
-      (_m = this.notificationRouter) == null ? void 0 : _m.endTurn();
+      (_n = this.notificationRouter) == null ? void 0 : _n.endTurn();
       this.cleanupActiveInputBundles();
       this.currentTurnId = null;
       this.currentQueryThreadId = null;
@@ -37574,7 +37426,7 @@ var CodexChatRuntime = class {
         if (threadId) {
           const sessionFilePath = findCodexSessionFile(
             threadId,
-            (_o = this.resolveTranscriptRootHost((_n = this.session.getSessionFilePath()) != null ? _n : this.currentThreadPath)) != null ? _o : void 0
+            (_p = this.resolveTranscriptRootHost((_o = this.session.getSessionFilePath()) != null ? _o : this.currentThreadPath)) != null ? _p : void 0
           );
           if (sessionFilePath) {
             this.session.setThread(threadId, sessionFilePath);
@@ -37766,27 +37618,34 @@ var CodexChatRuntime = class {
     const model = (_a3 = queryOptions == null ? void 0 : queryOptions.model) != null ? _a3 : providerSettings.model;
     return resolveCodexListedModel(providerSettings, model);
   }
-  async refreshModelCatalog() {
+  async refreshModelCatalog(fingerprint) {
     const transport = this.transport;
     if (!transport) {
+      return;
+    }
+    const settings = this.plugin.settings;
+    const codexSettings = getCodexProviderSettings(settings);
+    if (codexSettings.catalogFingerprint === fingerprint && codexSettings.discoveredModels.length > 0) {
       return;
     }
     let models;
     try {
       models = await listCodexModels(transport);
-    } catch (e2) {
+    } catch (error) {
+      console.warn("[Mesa ACP] Codex model catalog refresh failed", error);
       return;
     }
     if (models.length === 0) {
+      console.warn("[Mesa ACP] Codex model catalog is empty; keeping the cached catalog");
       return;
     }
-    const settings = this.plugin.settings;
     const assignActiveModel = ProviderRegistry.resolveSettingsProviderId(settings) === this.providerId;
-    if (!storeCodexDiscoveredModels(settings, models, assignActiveModel)) {
-      return;
-    }
+    const catalogChanged = storeCodexDiscoveredModels(settings, models, assignActiveModel);
+    updateCodexProviderSettings(settings, { catalogFingerprint: fingerprint });
     await this.plugin.saveSettings();
-    this.refreshModelSelectors();
+    if (catalogChanged) {
+      this.refreshModelSelectors();
+    }
   }
   refreshModelSelectors() {
     for (const view of this.plugin.getAllViews()) {
@@ -38156,7 +38015,6 @@ var codexProviderRegistration = {
   chatUIConfig: codexChatUIConfig,
   settingsReconciler: codexSettingsReconciler,
   createRuntime: ({ plugin }) => new CodexChatRuntime(plugin),
-  createInstructionRefineService: (plugin) => new CodexInstructionRefineService(plugin),
   createInlineEditService: (plugin) => new CodexInlineEditService(plugin),
   historyService: new CodexConversationHistoryService(),
   taskResultInterpreter: new CodexTaskResultInterpreter(),
@@ -39348,6 +39206,7 @@ var AcpSessionUpdateNormalizer = class {
     };
   }
   normalizeToolCall(toolCall) {
+    var _a3;
     const toolState = {
       input: normalizeToolInput2(toolCall.rawInput),
       name: normalizeToolName(toolCall.title, toolCall.kind),
@@ -39363,7 +39222,7 @@ var AcpSessionUpdateNormalizer = class {
     }];
     if (toolState.status === "completed" || toolState.status === "failed") {
       streamChunks.push({
-        content: toolState.output || defaultToolResultText(toolState.status),
+        content: (_a3 = toolState.output) != null ? _a3 : defaultToolResultText(toolState.status),
         id: toolCall.toolCallId,
         isError: toolState.status === "failed",
         type: "tool_result"
@@ -39372,11 +39231,11 @@ var AcpSessionUpdateNormalizer = class {
     return { streamChunks, toolCall, toolState, type: "tool_call" };
   }
   normalizeToolCallUpdate(toolCallUpdate) {
-    var _a3, _b3, _c2;
+    var _a3, _b3, _c2, _d, _e2, _f2, _g;
     const current = (_a3 = this.toolCalls.get(toolCallUpdate.toolCallId)) != null ? _a3 : {
       input: {},
       name: "tool",
-      output: "",
+      output: void 0,
       status: null
     };
     if (toolCallUpdate.title) {
@@ -39387,11 +39246,12 @@ var AcpSessionUpdateNormalizer = class {
     if (toolCallUpdate.rawInput !== void 0) {
       current.input = normalizeToolInput2(toolCallUpdate.rawInput);
     }
-    const nextOutput = renderToolPayload((_c2 = toolCallUpdate.content) != null ? _c2 : void 0, toolCallUpdate.rawOutput) || current.output;
+    const nextOutput = (_e2 = renderToolPayload((_c2 = toolCallUpdate.content) != null ? _c2 : void 0, (_d = toolCallUpdate.rawOutput) != null ? _d : void 0)) != null ? _e2 : current.output;
     const streamChunks = [];
-    if (nextOutput.length > current.output.length && nextOutput.startsWith(current.output)) {
+    const previousOutput = (_f2 = current.output) != null ? _f2 : "";
+    if (nextOutput && nextOutput.length > previousOutput.length && nextOutput.startsWith(previousOutput)) {
       streamChunks.push({
-        content: nextOutput.slice(current.output.length),
+        content: nextOutput.slice(previousOutput.length),
         id: toolCallUpdate.toolCallId,
         type: "tool_output"
       });
@@ -39402,7 +39262,7 @@ var AcpSessionUpdateNormalizer = class {
     }
     if (current.status === "completed" || current.status === "failed") {
       streamChunks.push({
-        content: current.output || defaultToolResultText(current.status),
+        content: (_g = current.output) != null ? _g : defaultToolResultText(current.status),
         id: toolCallUpdate.toolCallId,
         isError: current.status === "failed",
         type: "tool_result"
@@ -39461,10 +39321,10 @@ function normalizeToolInput2(rawInput) {
   return { value: rawInput };
 }
 function renderToolPayload(content, rawOutput) {
-  if (Array.isArray(content) && content.length > 0) {
+  if (Array.isArray(content)) {
     return content.map(renderToolCallContent).filter((text) => text.length > 0).join("\n\n");
   }
-  return rawOutput === void 0 ? "" : formatUnknownValue(rawOutput);
+  return rawOutput === void 0 ? void 0 : formatUnknownValue(rawOutput);
 }
 function renderToolCallContent(content) {
   switch (content.type) {
@@ -39772,7 +39632,6 @@ var OPENCODE_PROVIDER_CAPABILITIES = Object.freeze({
   supportsRewind: false,
   supportsProviderCommands: true,
   supportsImageAttachments: true,
-  supportsInstructionMode: true,
   supportsMcpTools: false,
   supportsTurnSteer: false,
   reasoningControl: "effort"
@@ -40394,7 +40253,7 @@ function resolvePluginOpencodeDir(pluginDir, artifactsSubdir) {
   return artifactsSubdir ? path19.join(pluginDir, "opencode", artifactsSubdir) : path19.join(pluginDir, "opencode");
 }
 async function syncOpencodeLaunchArtifacts(plugin) {
-  var _a3;
+  var _a3, _b3;
   if (!getOpencodeProviderSettings(plugin.settings).enabled) {
     return;
   }
@@ -40407,7 +40266,8 @@ async function syncOpencodeLaunchArtifacts(plugin) {
   await prepareOpencodeLaunchArtifacts({
     pluginDir,
     runtimeEnv,
-    userName: plugin.settings.userName
+    userName: plugin.settings.userName,
+    vaultPath: (_b3 = getVaultPath(plugin.app)) != null ? _b3 : void 0
   });
 }
 async function prepareOpencodeLaunchArtifacts(params) {
@@ -40421,7 +40281,8 @@ async function prepareOpencodeLaunchArtifacts(params) {
       params.userName,
       params.managedAgents,
       params.defaultAgentId,
-      params.auxiliaryPrompt
+      params.auxiliaryPrompt,
+      params.vaultPath
     ),
     null,
     2
@@ -40436,7 +40297,10 @@ async function prepareOpencodeLaunchArtifacts(params) {
     configContent,
     databasePath,
     launchKey: [
-      computeRuntimeInstructionsKey({ userName: params.userName }),
+      computeRuntimeInstructionsKey({
+        userName: params.userName,
+        vaultPath: params.vaultPath
+      }),
       configContent,
       databasePath != null ? databasePath : "",
       (_a3 = params.runtimeEnv.XDG_DATA_HOME) != null ? _a3 : ""
@@ -40449,13 +40313,13 @@ async function ensureOpencodeDatabaseDirectory(databasePath) {
   }
   await fs16.mkdir(path19.dirname(databasePath), { recursive: true });
 }
-function buildOpencodeManagedConfig(baseConfig, userName, managedAgents = DEFAULT_OPENCODE_MANAGED_AGENT_CONFIGS, defaultAgentId, auxiliaryPrompt) {
+function buildOpencodeManagedConfig(baseConfig, userName, managedAgents = DEFAULT_OPENCODE_MANAGED_AGENT_CONFIGS, defaultAgentId, auxiliaryPrompt, vaultPath) {
   const config = {
     ...baseConfig,
     $schema: typeof baseConfig.$schema === "string" ? baseConfig.$schema : "https://opencode.ai/config.json"
   };
   delete config.instructions;
-  const runtimePrompt = buildRuntimeInstructions({ userName }).trim();
+  const runtimePrompt = buildRuntimeInstructions({ userName, vaultPath }).trim();
   const existingAgents = isPlainObject3(baseConfig.agent) ? { ...baseConfig.agent } : {};
   for (const legacyId of LEGACY_OPENCODE_AGENT_IDS) {
     delete existingAgents[legacyId];
@@ -40674,7 +40538,7 @@ var OpencodeChatRuntime = class {
     return true;
   }
   async ensureReady(options) {
-    var _a3, _b3;
+    var _a3, _b3, _c2, _d;
     const settings = getOpencodeProviderSettings(this.plugin.settings);
     if (!settings.enabled) {
       this.setReady(false);
@@ -40695,14 +40559,18 @@ var OpencodeChatRuntime = class {
     const artifacts = await prepareOpencodeLaunchArtifacts({
       pluginDir,
       runtimeEnv,
-      userName: this.plugin.settings.userName
+      userName: this.plugin.settings.userName,
+      vaultPath: (_c2 = getVaultPath(this.plugin.app)) != null ? _c2 : void 0
     });
     this.currentDatabasePath = artifacts.databasePath;
     const nextLaunchKey = JSON.stringify({
       command: resolvedCliPath,
       configPath: artifacts.configPath,
       envText: getRuntimeEnvironmentText(this.plugin.settings, "opencode"),
-      promptKey: computeRuntimeInstructionsKey({ userName: this.plugin.settings.userName }),
+      promptKey: computeRuntimeInstructionsKey({
+        userName: this.plugin.settings.userName,
+        vaultPath: (_d = getVaultPath(this.plugin.app)) != null ? _d : void 0
+      }),
       artifactKey: artifacts.launchKey
     });
     const shouldRestart = !this.process || !this.transport || !this.connection || !this.process.isAlive() || this.transport.isClosed || (options == null ? void 0 : options.force) === true || this.currentLaunchKey !== nextLaunchKey;
@@ -41986,9 +41854,6 @@ var opencodeChatUIConfig = {
   getCustomModelIds() {
     return /* @__PURE__ */ new Set();
   },
-  getModeSelector() {
-    return null;
-  },
   getPermissionModeToggle() {
     return OPENCODE_PERMISSION_MODE_TOGGLE;
   },
@@ -42165,7 +42030,7 @@ ${stderr}` : message,
     this.sessionUpdateNormalizer.reset();
   }
   async ensureReady(cwd, systemPrompt) {
-    var _a3;
+    var _a3, _b3;
     const resolvedCliPath = (_a3 = this.plugin.getResolvedProviderCliPath("opencode")) != null ? _a3 : "opencode";
     const settings = this.plugin.settings;
     const runtimeEnv = buildOpencodeRuntimeEnv(settings, resolvedCliPath);
@@ -42181,7 +42046,8 @@ ${stderr}` : message,
       managedAgents: [buildOpencodeAuxAgentConfig(this.options.agentProfile)],
       pluginDir,
       runtimeEnv,
-      userName: typeof settings.userName === "string" ? settings.userName : void 0
+      userName: typeof settings.userName === "string" ? settings.userName : void 0,
+      vaultPath: (_b3 = getVaultPath(this.plugin.app)) != null ? _b3 : void 0
     });
     const nextLaunchKey = JSON.stringify({
       artifactKey: artifacts.launchKey,
@@ -42384,16 +42250,6 @@ var OpencodeInlineEditService = class extends QueryBackedInlineEditService {
       agentProfile: "readonly",
       artifactPurpose: "inline",
       allowReadTextFile: true
-    }));
-  }
-};
-
-// src/providers/opencode/auxiliary/OpencodeInstructionRefineService.ts
-var OpencodeInstructionRefineService = class extends QueryBackedInstructionRefineService {
-  constructor(plugin) {
-    super(new OpencodeAuxQueryRunner(plugin, {
-      agentProfile: "passive",
-      artifactPurpose: "instructions"
     }));
   }
 };
@@ -43127,7 +42983,6 @@ var opencodeProviderRegistration = {
   capabilities: OPENCODE_PROVIDER_CAPABILITIES,
   chatUIConfig: opencodeChatUIConfig,
   createInlineEditService: (plugin) => new OpencodeInlineEditService(plugin),
-  createInstructionRefineService: (plugin) => new OpencodeInstructionRefineService(plugin),
   createRuntime: ({ plugin }) => new OpencodeChatRuntime(plugin),
   displayName: "OpenCode",
   environmentKeyPatterns: [/^OPENCODE_/i],
@@ -43154,7 +43009,7 @@ function registerBuiltInProviders() {
 registerBuiltInProviders();
 
 // src/main.ts
-var import_obsidian33 = require("obsidian");
+var import_obsidian30 = require("obsidian");
 
 // src/app/storage/SharedStorageService.ts
 var import_obsidian5 = require("obsidian");
@@ -43239,10 +43094,10 @@ function providerSignalSnapshot(settings) {
 }
 
 // src/features/chat/MesaView.ts
-var import_obsidian27 = require("obsidian");
+var import_obsidian24 = require("obsidian");
 
 // src/features/chat/session/ChatSession.ts
-var import_obsidian26 = require("obsidian");
+var import_obsidian23 = require("obsidian");
 
 // src/core/providers/modelRouting.ts
 function getProviderForModel(model, settings) {
@@ -43262,13 +43117,6 @@ var BUILT_IN_COMMANDS = [
     aliases: ["new"],
     description: "Start a new conversation",
     action: "clear"
-  },
-  {
-    name: "add-dir",
-    description: "Add external context directory",
-    action: "add-dir",
-    hasArgs: true,
-    argumentHint: "[path/to/directory]"
   },
   {
     name: "resume",
@@ -43318,18 +43166,13 @@ function getBuiltInDescription(name) {
   switch (name) {
     case "clear":
       return t10("commands.builtIn.clear");
-    case "add-dir":
-      return t10("commands.builtIn.addDir");
     case "resume":
       return t10("commands.builtIn.resume");
     default:
       return "";
   }
 }
-function getBuiltInArgumentHint(name, fallback) {
-  if (name === "add-dir") {
-    return t10("commands.builtIn.addDirHint");
-  }
+function getBuiltInArgumentHint(_name, fallback) {
   return fallback;
 }
 function getBuiltInCommandsForDropdown(context) {
@@ -44213,7 +44056,7 @@ var ConversationController = class {
    * first message is sent. This prevents empty conversations cluttering history.
    */
   async createNew(options = {}) {
-    var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j;
+    var _a3, _b3, _c2, _d, _e2, _f2, _g;
     const { plugin, state, subagentManager } = this.deps;
     const force = !!options.force;
     if (state.isStreaming && !force) return;
@@ -44249,27 +44092,19 @@ var ConversationController = class {
       state.prePlanPermissionMode = null;
       state.autoScrollEnabled = true;
       state.hasPendingConversationSave = false;
-      (_d = this.getAgentService()) == null ? void 0 : _d.syncConversationState(
-        null,
-        plugin.settings.persistentExternalContextPaths || []
-      );
+      (_d = this.getAgentService()) == null ? void 0 : _d.syncConversationState(null, []);
       const messagesEl = this.deps.getMessagesEl();
       messagesEl.empty();
       const welcomeEl = messagesEl.createDiv({ cls: "mesa-welcome" });
       welcomeEl.createDiv({ cls: "mesa-welcome-greeting", text: this.getGreeting() });
       this.deps.setWelcomeEl(welcomeEl);
-      (_e2 = this.deps.getStatusPanel()) == null ? void 0 : _e2.remount();
       this.deps.getInputEl().value = "";
       const fileCtx = this.deps.getFileContextManager();
       fileCtx == null ? void 0 : fileCtx.resetForNewConversation();
       fileCtx == null ? void 0 : fileCtx.autoAttachActiveFile();
-      (_f2 = this.deps.getImageContextManager()) == null ? void 0 : _f2.clearImages();
-      (_g = this.deps.getMcpServerSelector()) == null ? void 0 : _g.clearEnabled();
-      (_h2 = this.deps.getExternalContextSelector()) == null ? void 0 : _h2.clearExternalContexts(
-        plugin.settings.persistentExternalContextPaths || []
-      );
+      (_e2 = this.deps.getImageContextManager()) == null ? void 0 : _e2.clearImages();
       this.deps.clearQueuedMessage();
-      (_j = (_i = this.callbacks).onNewConversation) == null ? void 0 : _j.call(_i);
+      (_g = (_f2 = this.callbacks).onNewConversation) == null ? void 0 : _g.call(_f2);
     } finally {
       state.isCreatingConversation = false;
     }
@@ -44281,7 +44116,7 @@ var ConversationController = class {
    * creating a conversation. Conversation is created lazily on first message.
    */
   async loadActive() {
-    var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i;
+    var _a3, _b3, _c2, _d, _e2, _f2, _g;
     const { plugin, state, renderer } = this.deps;
     const conversationId = state.currentConversationId;
     const conversation = conversationId ? await plugin.getConversationById(conversationId) : null;
@@ -44295,30 +44130,23 @@ var ConversationController = class {
       state.prePlanPermissionMode = null;
       state.autoScrollEnabled = true;
       state.hasPendingConversationSave = false;
-      (_a3 = this.getAgentService()) == null ? void 0 : _a3.syncConversationState(
-        null,
-        plugin.settings.persistentExternalContextPaths || []
-      );
+      (_a3 = this.getAgentService()) == null ? void 0 : _a3.syncConversationState(null, []);
       const fileCtx = this.deps.getFileContextManager();
       fileCtx == null ? void 0 : fileCtx.resetForNewConversation();
       fileCtx == null ? void 0 : fileCtx.autoAttachActiveFile();
-      (_b3 = this.deps.getExternalContextSelector()) == null ? void 0 : _b3.clearExternalContexts(
-        plugin.settings.persistentExternalContextPaths || []
-      );
-      (_c2 = this.deps.getMcpServerSelector()) == null ? void 0 : _c2.clearEnabled();
       const welcomeEl = renderer.renderMessages(
         [],
         () => this.getGreeting()
       );
       this.deps.setWelcomeEl(welcomeEl);
       this.updateWelcomeVisibility();
-      (_e2 = (_d = this.callbacks).onConversationLoaded) == null ? void 0 : _e2.call(_d);
+      (_c2 = (_b3 = this.callbacks).onConversationLoaded) == null ? void 0 : _c2.call(_b3);
       return;
     }
-    await ((_g = (_f2 = this.deps).ensureServiceForConversation) == null ? void 0 : _g.call(_f2, conversation));
+    await ((_e2 = (_d = this.deps).ensureServiceForConversation) == null ? void 0 : _e2.call(_d, conversation));
     this.restoreConversation(conversation, { autoAttachFile: true });
     this.updateWelcomeVisibility();
-    (_i = (_h2 = this.callbacks).onConversationLoaded) == null ? void 0 : _i.call(_h2);
+    (_g = (_f2 = this.callbacks).onConversationLoaded) == null ? void 0 : _g.call(_f2);
   }
   /** Switches to a different conversation. */
   async switchTo(id) {
@@ -44441,7 +44269,7 @@ var ConversationController = class {
    * only metadata is saved - the SDK handles message persistence.
    */
   async save(updateLastResponse = false, options) {
-    var _a3, _b3, _c2, _d, _e2;
+    var _a3, _b3, _c2, _d;
     const { plugin, state } = this.deps;
     if (!state.currentConversationId && state.messages.length === 0) {
       return;
@@ -44458,19 +44286,13 @@ var ConversationController = class {
     }
     const fileCtx = this.deps.getFileContextManager();
     const currentNote = (fileCtx == null ? void 0 : fileCtx.getCurrentNotePath()) || void 0;
-    const externalContextSelector = this.deps.getExternalContextSelector();
-    const externalContextPaths = (_d = externalContextSelector == null ? void 0 : externalContextSelector.getExternalContexts()) != null ? _d : [];
-    const mcpServerSelector = this.deps.getMcpServerSelector();
-    const enabledMcpServers = mcpServerSelector ? Array.from(mcpServerSelector.getEnabledServers()) : [];
     const conversation = plugin.getConversationSync(state.currentConversationId);
     const { updates: sessionUpdates } = agentService && !(options == null ? void 0 : options.resetProviderSession) ? agentService.buildSessionUpdates({ conversation, sessionInvalidated }) : { updates: {} };
     const updates = {
       ...sessionUpdates,
       messages: state.messages,
       currentNote,
-      externalContextPaths: externalContextPaths.length > 0 ? externalContextPaths : void 0,
-      usage: (_e2 = state.usage) != null ? _e2 : void 0,
-      enabledMcpServers: enabledMcpServers.length > 0 ? enabledMcpServers : void 0
+      usage: (_d = state.usage) != null ? _d : void 0
     };
     if (updateLastResponse) {
       updates.lastResponseAt = Date.now();
@@ -44497,10 +44319,8 @@ var ConversationController = class {
     state.usage = (_a3 = conversation.usage) != null ? _a3 : null;
     state.autoScrollEnabled = true;
     state.hasPendingConversationSave = false;
-    state.currentTodos = null;
     const hasMessages = state.messages.length > 0;
-    const externalContextPaths = hasMessages ? conversation.externalContextPaths || [] : plugin.settings.persistentExternalContextPaths || [];
-    (_b3 = this.getAgentService()) == null ? void 0 : _b3.syncConversationState(conversation, externalContextPaths);
+    (_b3 = this.getAgentService()) == null ? void 0 : _b3.syncConversationState(conversation, conversation.externalContextPaths || []);
     const fileCtx = this.deps.getFileContextManager();
     fileCtx == null ? void 0 : fileCtx.resetForLoadedConversation(hasMessages);
     if (conversation.currentNote) {
@@ -44508,37 +44328,11 @@ var ConversationController = class {
     } else if (!hasMessages && (options == null ? void 0 : options.autoAttachFile)) {
       fileCtx == null ? void 0 : fileCtx.autoAttachActiveFile();
     }
-    this.restoreExternalContextPaths(conversation.externalContextPaths, !hasMessages);
-    const mcpServerSelector = this.deps.getMcpServerSelector();
-    if (conversation.enabledMcpServers && conversation.enabledMcpServers.length > 0) {
-      mcpServerSelector == null ? void 0 : mcpServerSelector.setEnabledServers(conversation.enabledMcpServers);
-    } else {
-      mcpServerSelector == null ? void 0 : mcpServerSelector.clearEnabled();
-    }
     const welcomeEl = renderer.renderMessages(
       state.messages,
       () => this.getGreeting()
     );
     this.deps.setWelcomeEl(welcomeEl);
-  }
-  /**
-   * Restores external context paths based on session state.
-   * New or empty sessions get current persistent paths from settings.
-   * Sessions with messages restore exactly what was saved.
-   */
-  restoreExternalContextPaths(savedPaths, isEmptySession) {
-    const { plugin } = this.deps;
-    const externalContextSelector = this.deps.getExternalContextSelector();
-    if (!externalContextSelector) {
-      return;
-    }
-    if (isEmptySession) {
-      externalContextSelector.clearExternalContexts(
-        plugin.settings.persistentExternalContextPaths || []
-      );
-    } else {
-      externalContextSelector.setExternalContexts(savedPaths || []);
-    }
   }
   // ============================================
   // History Dropdown
@@ -44852,7 +44646,7 @@ var ConversationController = class {
 };
 
 // src/features/chat/controllers/InputController.ts
-var import_obsidian12 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 
 // src/core/runtime/QueuedTurn.ts
 function cloneChatTurnRequest(request) {
@@ -45045,213 +44839,6 @@ var ResumeSessionDropdown = class {
       return date.toLocaleTimeString(void 0, { hour: "2-digit", minute: "2-digit", hour12: false });
     }
     return date.toLocaleDateString(void 0, { month: "short", day: "numeric" });
-  }
-};
-
-// src/shared/modals/InstructionConfirmModal.ts
-var import_obsidian9 = require("obsidian");
-var InstructionModal = class extends import_obsidian9.Modal {
-  constructor(app, rawInstruction, callbacks) {
-    super(app);
-    this.state = "loading";
-    this.resolved = false;
-    // UI elements
-    this.contentSectionEl = null;
-    this.loadingEl = null;
-    this.clarificationEl = null;
-    this.confirmationEl = null;
-    this.buttonsEl = null;
-    // Clarification state
-    this.clarificationTextEl = null;
-    this.responseTextarea = null;
-    this.isSubmitting = false;
-    // Confirmation state
-    this.refinedInstruction = "";
-    this.editTextarea = null;
-    this.isEditing = false;
-    this.refinedDisplayEl = null;
-    this.editContainerEl = null;
-    this.editBtnEl = null;
-    this.rawInstruction = rawInstruction;
-    this.callbacks = callbacks;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.addClass("mesa-instruction-modal");
-    this.setTitle(t10("instructionModal.title"));
-    const inputSection = contentEl.createDiv({ cls: "mesa-instruction-section" });
-    const inputLabel = inputSection.createDiv({ cls: "mesa-instruction-label" });
-    inputLabel.setText(t10("instructionModal.yourInput"));
-    const inputText = inputSection.createDiv({ cls: "mesa-instruction-original" });
-    inputText.setText(this.rawInstruction);
-    this.contentSectionEl = contentEl.createDiv({ cls: "mesa-instruction-content-section" });
-    this.loadingEl = this.contentSectionEl.createDiv({ cls: "mesa-instruction-loading" });
-    this.loadingEl.createDiv({ cls: "mesa-instruction-spinner" });
-    this.loadingEl.createSpan({ text: t10("instructionModal.processing") });
-    this.clarificationEl = this.contentSectionEl.createDiv({ cls: "mesa-instruction-clarification-section" });
-    this.clarificationEl.addClass("mesa-hidden");
-    this.clarificationTextEl = this.clarificationEl.createDiv({ cls: "mesa-instruction-clarification" });
-    const responseSection = this.clarificationEl.createDiv({ cls: "mesa-instruction-section" });
-    const responseLabel = responseSection.createDiv({ cls: "mesa-instruction-label" });
-    responseLabel.setText(t10("instructionModal.yourResponse"));
-    this.responseTextarea = new import_obsidian9.TextAreaComponent(responseSection);
-    this.responseTextarea.inputEl.addClass("mesa-instruction-response-textarea");
-    this.responseTextarea.inputEl.rows = 3;
-    this.responseTextarea.inputEl.placeholder = t10("instructionModal.responsePlaceholder");
-    this.responseTextarea.inputEl.addEventListener("keydown", (e2) => {
-      if (e2.key === "Enter" && !e2.shiftKey && !e2.isComposing && !this.isSubmitting) {
-        e2.preventDefault();
-        void this.submitClarification();
-      }
-    });
-    this.confirmationEl = this.contentSectionEl.createDiv({ cls: "mesa-instruction-confirmation-section" });
-    this.confirmationEl.addClass("mesa-hidden");
-    const refinedSection = this.confirmationEl.createDiv({ cls: "mesa-instruction-section" });
-    const refinedLabel = refinedSection.createDiv({ cls: "mesa-instruction-label" });
-    refinedLabel.setText(t10("instructionModal.refinedSnippet"));
-    this.refinedDisplayEl = refinedSection.createDiv({ cls: "mesa-instruction-refined" });
-    this.editContainerEl = refinedSection.createDiv({ cls: "mesa-instruction-edit-container" });
-    this.editContainerEl.addClass("mesa-hidden");
-    this.editTextarea = new import_obsidian9.TextAreaComponent(this.editContainerEl);
-    this.editTextarea.inputEl.addClass("mesa-instruction-edit-textarea");
-    this.editTextarea.inputEl.rows = 4;
-    this.buttonsEl = contentEl.createDiv({ cls: "mesa-instruction-buttons" });
-    this.updateButtons();
-    this.showState("loading");
-  }
-  showClarification(clarification) {
-    var _a3;
-    if (this.clarificationTextEl) {
-      this.clarificationTextEl.setText(clarification);
-    }
-    if (this.responseTextarea) {
-      this.responseTextarea.setValue("");
-    }
-    this.isSubmitting = false;
-    this.showState("clarification");
-    (_a3 = this.responseTextarea) == null ? void 0 : _a3.inputEl.focus();
-  }
-  showConfirmation(refinedInstruction) {
-    this.refinedInstruction = refinedInstruction;
-    if (this.refinedDisplayEl) {
-      this.refinedDisplayEl.setText(refinedInstruction);
-    }
-    if (this.editTextarea) {
-      this.editTextarea.setValue(refinedInstruction);
-    }
-    this.showState("confirmation");
-  }
-  showError(error) {
-    this.resolved = true;
-    this.close();
-  }
-  showClarificationLoading() {
-    this.isSubmitting = true;
-    if (this.loadingEl) {
-      this.loadingEl.querySelector(".mesa-instruction-spinner");
-      const text = this.loadingEl.querySelector("span");
-      if (text) text.textContent = t10("instructionModal.processingShort");
-    }
-    this.showState("loading");
-  }
-  showState(state) {
-    this.state = state;
-    if (this.loadingEl) {
-      this.loadingEl.toggleClass("mesa-hidden", state !== "loading");
-    }
-    if (this.clarificationEl) {
-      this.clarificationEl.toggleClass("mesa-hidden", state !== "clarification");
-    }
-    if (this.confirmationEl) {
-      this.confirmationEl.toggleClass("mesa-hidden", state !== "confirmation");
-    }
-    this.updateButtons();
-  }
-  updateButtons() {
-    if (!this.buttonsEl) return;
-    this.buttonsEl.empty();
-    const cancelBtn = this.buttonsEl.createEl("button", {
-      text: t10("common.cancel"),
-      cls: "mesa-instruction-btn mesa-instruction-reject-btn",
-      attr: { "aria-label": t10("common.cancel") }
-    });
-    cancelBtn.addEventListener("click", () => this.handleReject());
-    if (this.state === "clarification") {
-      const submitBtn = this.buttonsEl.createEl("button", {
-        text: t10("instructionModal.submit"),
-        cls: "mesa-instruction-btn mesa-instruction-accept-btn",
-        attr: { "aria-label": t10("instructionModal.submitResponse") }
-      });
-      submitBtn.addEventListener("click", () => {
-        void this.submitClarification();
-      });
-    } else if (this.state === "confirmation") {
-      this.editBtnEl = this.buttonsEl.createEl("button", {
-        text: t10("instructionModal.edit"),
-        cls: "mesa-instruction-btn mesa-instruction-edit-btn",
-        attr: { "aria-label": t10("instructionModal.editInstruction") }
-      });
-      this.editBtnEl.addEventListener("click", () => this.toggleEdit());
-      const acceptBtn = this.buttonsEl.createEl("button", {
-        text: t10("instructionModal.accept"),
-        cls: "mesa-instruction-btn mesa-instruction-accept-btn",
-        attr: { "aria-label": t10("instructionModal.acceptInstruction") }
-      });
-      acceptBtn.addEventListener("click", () => this.handleAccept());
-      acceptBtn.focus();
-    }
-  }
-  async submitClarification() {
-    var _a3;
-    const response = (_a3 = this.responseTextarea) == null ? void 0 : _a3.getValue().trim();
-    if (!response || this.isSubmitting) return;
-    this.showClarificationLoading();
-    try {
-      await this.callbacks.onClarificationSubmit(response);
-    } catch (e2) {
-      this.isSubmitting = false;
-      this.showState("clarification");
-    }
-  }
-  toggleEdit() {
-    var _a3, _b3, _c2, _d, _e2;
-    this.isEditing = !this.isEditing;
-    if (this.isEditing) {
-      (_a3 = this.refinedDisplayEl) == null ? void 0 : _a3.addClass("mesa-hidden");
-      (_b3 = this.editContainerEl) == null ? void 0 : _b3.removeClass("mesa-hidden");
-      if (this.editBtnEl) this.editBtnEl.setText(t10("instructionModal.preview"));
-      (_c2 = this.editTextarea) == null ? void 0 : _c2.inputEl.focus();
-    } else {
-      const edited = ((_d = this.editTextarea) == null ? void 0 : _d.getValue()) || this.refinedInstruction;
-      this.refinedInstruction = edited;
-      if (this.refinedDisplayEl) {
-        this.refinedDisplayEl.setText(edited);
-        this.refinedDisplayEl.removeClass("mesa-hidden");
-      }
-      (_e2 = this.editContainerEl) == null ? void 0 : _e2.addClass("mesa-hidden");
-      if (this.editBtnEl) this.editBtnEl.setText(t10("instructionModal.edit"));
-    }
-  }
-  handleAccept() {
-    var _a3;
-    if (this.resolved) return;
-    this.resolved = true;
-    const finalInstruction = this.isEditing ? ((_a3 = this.editTextarea) == null ? void 0 : _a3.getValue()) || this.refinedInstruction : this.refinedInstruction;
-    this.callbacks.onAccept(finalInstruction);
-    this.close();
-  }
-  handleReject() {
-    if (this.resolved) return;
-    this.resolved = true;
-    this.callbacks.onReject();
-    this.close();
-  }
-  onClose() {
-    if (!this.resolved) {
-      this.resolved = true;
-      this.callbacks.onReject();
-    }
-    this.contentEl.empty();
   }
 };
 
@@ -46234,7 +45821,7 @@ var InlinePlanApproval = class {
 };
 
 // src/features/chat/rendering/ToolCallRenderer.ts
-var import_obsidian11 = require("obsidian");
+var import_obsidian10 = require("obsidian");
 
 // src/core/tools/toolIcons.ts
 var TOOL_ICONS = {
@@ -46369,7 +45956,7 @@ function renderDiffContent(containerEl, diffLines, contextLines = 3) {
 }
 
 // src/features/chat/rendering/todoUtils.ts
-var import_obsidian10 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 function getTodoStatusIcon(status) {
   return status === "completed" ? "check" : "dot";
 }
@@ -46382,7 +45969,7 @@ function renderTodoItems(container, todos) {
     const item = container.createDiv({ cls: `mesa-todo-item mesa-todo-${todo.status}` });
     const icon = item.createSpan({ cls: "mesa-todo-status-icon" });
     icon.setAttribute("aria-hidden", "true");
-    (0, import_obsidian10.setIcon)(icon, getTodoStatusIcon(todo.status));
+    (0, import_obsidian9.setIcon)(icon, getTodoStatusIcon(todo.status));
     const text = item.createSpan({ cls: "mesa-todo-text" });
     text.setText(getTodoDisplayText(todo));
   }
@@ -46400,7 +45987,7 @@ function setToolIcon(el2, name) {
   if (icon === MCP_ICON_MARKER) {
     appendMcpIcon(el2);
   } else {
-    (0, import_obsidian11.setIcon)(el2, icon);
+    (0, import_obsidian10.setIcon)(el2, icon);
   }
 }
 function stringifyToolValue(value) {
@@ -46691,7 +46278,7 @@ function appendToolLink(parent, title, url) {
   linkEl.setAttribute("target", "_blank");
   linkEl.setAttribute("rel", "noopener noreferrer");
   const iconEl = linkEl.createSpan({ cls: "mesa-tool-link-icon" });
-  (0, import_obsidian11.setIcon)(iconEl, "external-link");
+  (0, import_obsidian10.setIcon)(iconEl, "external-link");
   linkEl.createSpan({ cls: "mesa-tool-link-title", text: title });
 }
 function isPlaceholderWebSearchResult(result) {
@@ -46867,10 +46454,10 @@ function renderApplyPatchExpanded(container, input, result) {
     for (const change of changes) {
       if (!change || typeof change !== "object" || Array.isArray(change)) continue;
       const changeRecord = change;
-      const path25 = typeof changeRecord.path === "string" ? changeRecord.path : "";
-      if (!path25) continue;
+      const path24 = typeof changeRecord.path === "string" ? changeRecord.path : "";
+      if (!path24) continue;
       const movedTo = readMoveTarget(changeRecord.kind);
-      const pathText = movedTo ? `${path25} -> ${movedTo}` : path25;
+      const pathText = movedTo ? `${path24} -> ${movedTo}` : path24;
       linesEl.createDiv({ cls: "mesa-tool-line", text: pathText });
     }
     return;
@@ -47041,13 +46628,13 @@ function setTodoWriteStatus(statusEl, input) {
   const status = isComplete ? "completed" : "running";
   const ariaLabel = isComplete ? `${t10("tools.status.completed")}` : `${t10("tools.status.inProgress")}`;
   resetStatusElement(statusEl, `status-${status}`, ariaLabel);
-  if (isComplete) (0, import_obsidian11.setIcon)(statusEl, "check");
+  if (isComplete) (0, import_obsidian10.setIcon)(statusEl, "check");
 }
 function setToolStatus(statusEl, status) {
   const statusLabel = t10(TOOL_STATUS_LABEL_KEYS[status]);
   resetStatusElement(statusEl, `status-${status}`, statusLabel);
   const icon = STATUS_ICONS[status];
-  if (icon) (0, import_obsidian11.setIcon)(statusEl, icon);
+  if (icon) (0, import_obsidian10.setIcon)(statusEl, icon);
 }
 function setApplyPatchHeaderRight(statusEl, toolCall) {
   const isError = toolCall.status === "error" || toolCall.status === "blocked";
@@ -47365,14 +46952,6 @@ var InputController = class {
     var _a3, _b3, _c2;
     return (_c2 = (_b3 = (_a3 = this.deps).getAgentService) == null ? void 0 : _b3.call(_a3)) != null ? _c2 : null;
   }
-  getAuxiliaryModel() {
-    var _a3, _b3, _c2, _d, _e2, _f2;
-    return (_f2 = (_e2 = (_b3 = (_a3 = this.deps).getAuxiliaryModel) == null ? void 0 : _b3.call(_a3)) != null ? _e2 : (_d = (_c2 = this.getAgentService()) == null ? void 0 : _c2.getAuxiliaryModel) == null ? void 0 : _d.call(_c2)) != null ? _f2 : null;
-  }
-  syncInstructionRefineModelOverride(instructionRefineService) {
-    var _a3, _b3;
-    (_b3 = instructionRefineService.setModelOverride) == null ? void 0 : _b3.call(instructionRefineService, (_a3 = this.getAuxiliaryModel()) != null ? _a3 : void 0);
-  }
   getActiveProviderId() {
     var _a3, _b3, _c2, _d, _e2, _f2;
     const agentService = this.getAgentService();
@@ -47536,7 +47115,7 @@ var InputController = class {
     if (this.deps.ensureServiceInitialized) {
       const ready = await this.deps.ensureServiceInitialized();
       if (!ready) {
-        new import_obsidian12.Notice(t10("notices.agentInitFailed"));
+        new import_obsidian11.Notice(t10("notices.agentInitFailed"));
         streamController.hideThinkingIndicator();
         state.isStreaming = false;
         this.activeStreamingAssistantMessage = null;
@@ -47546,7 +47125,7 @@ var InputController = class {
     }
     const agentService = this.getAgentService();
     if (!agentService) {
-      new import_obsidian12.Notice(t10("notices.agentUnavailable"));
+      new import_obsidian11.Notice(t10("notices.agentUnavailable"));
       this.activeStreamingAssistantMessage = null;
       this.resetProviderMessageBoundaryState();
       return;
@@ -47819,17 +47398,13 @@ var InputController = class {
       canvasSelectionController
     } = this.deps;
     const fileContextManager = this.deps.getFileContextManager();
-    const mcpServerSelector = this.deps.getMcpServerSelector();
-    const externalContextSelector = this.deps.getExternalContextSelector();
     const currentNotePath = (fileContextManager == null ? void 0 : fileContextManager.getCurrentNotePath()) || null;
     const shouldSendCurrentNote = (_a3 = fileContextManager == null ? void 0 : fileContextManager.shouldSendCurrentNote(currentNotePath)) != null ? _a3 : false;
     const editorContext = options.editorContextOverride !== void 0 ? options.editorContextOverride : selectionController.getContext();
     const browserContext = options.browserContextOverride !== void 0 ? options.browserContextOverride : (_b3 = browserSelectionController == null ? void 0 : browserSelectionController.getContext()) != null ? _b3 : null;
     const canvasContext = options.canvasContextOverride !== void 0 ? options.canvasContextOverride : canvasSelectionController.getContext();
-    const externalContextPaths = externalContextSelector == null ? void 0 : externalContextSelector.getExternalContexts();
     const isCompact = /^\/compact(\s|$)/i.test(options.content);
     const transformedText = !isCompact && fileContextManager ? fileContextManager.transformContextMentions(options.content) : options.content;
-    const enabledMcpServers = mcpServerSelector == null ? void 0 : mcpServerSelector.getEnabledServers();
     return {
       displayContent: options.content,
       turnRequest: {
@@ -47838,9 +47413,7 @@ var InputController = class {
         currentNotePath: shouldSendCurrentNote && currentNotePath ? currentNotePath : void 0,
         editorSelection: editorContext,
         browserSelection: browserContext,
-        canvasSelection: canvasContext,
-        externalContextPaths: externalContextPaths && externalContextPaths.length > 0 ? externalContextPaths : void 0,
-        enabledMcpServers: enabledMcpServers && enabledMcpServers.size > 0 ? enabledMcpServers : void 0
+        canvasSelection: canvasContext
       }
     };
   }
@@ -47866,7 +47439,7 @@ var InputController = class {
         type: "button"
       }
     });
-    (0, import_obsidian12.setIcon)(button, icon);
+    (0, import_obsidian11.setIcon)(button, icon);
     return button;
   }
   canSteerQueuedMessage() {
@@ -47982,7 +47555,7 @@ var InputController = class {
       });
     } catch (e2) {
       this.restoreQueuedMessageAfterSteerFailure(queuedMessage);
-      new import_obsidian12.Notice(t10("notices.steerFailed"));
+      new import_obsidian11.Notice(t10("notices.steerFailed"));
     }
   }
   restoreQueuedMessageAfterSteerFailure(message) {
@@ -48158,88 +47731,6 @@ var InputController = class {
     });
   }
   // ============================================
-  // Instruction Mode
-  // ============================================
-  async handleInstructionSubmit(rawInstruction) {
-    const { plugin } = this.deps;
-    const instructionRefineService = this.deps.getInstructionRefineService();
-    const instructionModeManager = this.deps.getInstructionModeManager();
-    if (!instructionRefineService) return;
-    let modal = null;
-    let wasCancelled = false;
-    try {
-      modal = new InstructionModal(
-        plugin.app,
-        rawInstruction,
-        {
-          onAccept: () => {
-            new import_obsidian12.Notice(t10("notices.instructionAdded"));
-            instructionModeManager == null ? void 0 : instructionModeManager.clear();
-          },
-          onReject: () => {
-            wasCancelled = true;
-            instructionRefineService.cancel();
-            instructionModeManager == null ? void 0 : instructionModeManager.clear();
-          },
-          onClarificationSubmit: async (response) => {
-            this.syncInstructionRefineModelOverride(instructionRefineService);
-            const result2 = await instructionRefineService.continueConversation(response);
-            if (wasCancelled) {
-              return;
-            }
-            if (!result2.success) {
-              if (result2.error === "Cancelled") {
-                return;
-              }
-              new import_obsidian12.Notice(result2.error || t10("instructionModal.failedProcess"));
-              modal == null ? void 0 : modal.showError(result2.error || t10("instructionModal.failedProcess"));
-              return;
-            }
-            if (result2.clarification) {
-              modal == null ? void 0 : modal.showClarification(result2.clarification);
-            } else if (result2.refinedInstruction) {
-              modal == null ? void 0 : modal.showConfirmation(result2.refinedInstruction);
-            }
-          }
-        }
-      );
-      modal.open();
-      this.syncInstructionRefineModelOverride(instructionRefineService);
-      instructionRefineService.resetConversation();
-      const result = await instructionRefineService.refineInstruction(
-        rawInstruction,
-        ""
-      );
-      if (wasCancelled) {
-        return;
-      }
-      if (!result.success) {
-        if (result.error === "Cancelled") {
-          instructionModeManager == null ? void 0 : instructionModeManager.clear();
-          return;
-        }
-        new import_obsidian12.Notice(result.error || t10("instructionModal.failedRefine"));
-        modal.showError(result.error || t10("instructionModal.failedRefine"));
-        instructionModeManager == null ? void 0 : instructionModeManager.clear();
-        return;
-      }
-      if (result.clarification) {
-        modal.showClarification(result.clarification);
-      } else if (result.refinedInstruction) {
-        modal.showConfirmation(result.refinedInstruction);
-      } else {
-        new import_obsidian12.Notice(t10("notices.noInstructionReceived"));
-        modal.showError(t10("notices.noInstructionReceived"));
-        instructionModeManager == null ? void 0 : instructionModeManager.clear();
-      }
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : t10("errors.unknown");
-      new import_obsidian12.Notice(`Error: ${errorMsg}`);
-      modal == null ? void 0 : modal.showError(errorMsg);
-      instructionModeManager == null ? void 0 : instructionModeManager.clear();
-    }
-  }
-  // ============================================
   // Approval Dialogs
   // ============================================
   async handleApprovalRequest(toolName, _input, description, approvalOptions) {
@@ -48302,7 +47793,7 @@ var InputController = class {
     const selected = Object.values(result)[0];
     const selectedValue = Array.isArray(selected) ? selected[0] : selected;
     if (typeof selectedValue !== "string") {
-      new import_obsidian12.Notice(t10("errors.unexpectedApproval", { value: String(selectedValue) }));
+      new import_obsidian11.Notice(t10("errors.unexpectedApproval", { value: String(selectedValue) }));
       return "cancel";
     }
     const decision = optionDecisionMap.get(selectedValue);
@@ -48473,33 +47964,19 @@ var InputController = class {
     const { conversationController } = this.deps;
     const capabilities = this.getActiveCapabilities();
     if (!isBuiltInCommandSupported(command, capabilities)) {
-      new import_obsidian12.Notice(`/${command.name} is not supported by this provider.`);
+      new import_obsidian11.Notice(`/${command.name} is not supported by this provider.`);
       return;
     }
     switch (command.action) {
       case "clear":
         await conversationController.createNew();
         break;
-      case "add-dir": {
-        const externalContextSelector = this.deps.getExternalContextSelector();
-        if (!externalContextSelector) {
-          new import_obsidian12.Notice(t10("notices.externalContextUnavailable"));
-          return;
-        }
-        const result = externalContextSelector.addExternalContext(args);
-        if (result.success) {
-          new import_obsidian12.Notice(t10("notices.folderAdded", { path: result.normalizedPath }));
-        } else {
-          new import_obsidian12.Notice(result.error);
-        }
-        break;
-      }
       case "resume":
         this.showResumeDropdown();
         break;
       default: {
         const unknownAction = typeof command.action === "string" ? command.action : "unknown";
-        new import_obsidian12.Notice(`Unknown command: ${unknownAction}`);
+        new import_obsidian11.Notice(`Unknown command: ${unknownAction}`);
         break;
       }
     }
@@ -48528,7 +48005,7 @@ var InputController = class {
     this.destroyResumeDropdown();
     const conversations = plugin.getConversationList();
     if (conversations.length === 0) {
-      new import_obsidian12.Notice(t10("notices.noConversationsToResume"));
+      new import_obsidian11.Notice(t10("notices.noConversationsToResume"));
       return;
     }
     const openConversation = (_a3 = this.deps.openConversation) != null ? _a3 : ((id) => conversationController.switchTo(id));
@@ -48542,7 +48019,7 @@ var InputController = class {
           this.destroyResumeDropdown();
           openConversation(id).catch((err) => {
             const msg = err instanceof Error ? err.message : String(err);
-            new import_obsidian12.Notice(t10("chat.failedOpenConversation", { error: msg }));
+            new import_obsidian11.Notice(t10("chat.failedOpenConversation", { error: msg }));
           });
         },
         onDismiss: () => {
@@ -48723,7 +48200,7 @@ var NavigationController = class {
 };
 
 // src/features/chat/controllers/SelectionController.ts
-var import_obsidian13 = require("obsidian");
+var import_obsidian12 = require("obsidian");
 
 // src/shared/components/SelectionHighlight.ts
 var import_state = require("@codemirror/state");
@@ -48839,7 +48316,7 @@ var SelectionController = class {
   // ============================================
   poll() {
     var _a3;
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian13.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian12.MarkdownView);
     if (!view) {
       this.clearWhenMarkdownContextIsUnavailable();
       return;
@@ -49100,7 +48577,7 @@ var SelectionController = class {
 };
 
 // src/features/chat/controllers/StreamController.ts
-var import_obsidian16 = require("obsidian");
+var import_obsidian15 = require("obsidian");
 
 // src/core/tools/todo.ts
 function isValidTodoItem(item) {
@@ -49237,7 +48714,7 @@ function adapterOwnsTool(adapter, toolName) {
 }
 
 // src/features/chat/rendering/SubagentRenderer.ts
-var import_obsidian14 = require("obsidian");
+var import_obsidian13 = require("obsidian");
 var SUBAGENT_TOOL_STATUS_ICONS = {
   completed: "check",
   error: "x",
@@ -49296,7 +48773,7 @@ function setSubagentToolStatus(view, status) {
   view.statusEl.setAttribute("aria-label", `Status: ${status}`);
   const statusIcon = SUBAGENT_TOOL_STATUS_ICONS[status];
   if (statusIcon) {
-    (0, import_obsidian14.setIcon)(view.statusEl, statusIcon);
+    (0, import_obsidian13.setIcon)(view.statusEl, statusIcon);
   }
 }
 function updateSubagentToolView(view, toolCall) {
@@ -49401,7 +48878,7 @@ function createSubagentBlock(parentEl, taskToolId, taskInput) {
   headerEl.setAttribute("role", "button");
   const iconEl = headerEl.createDiv({ cls: "mesa-subagent-icon" });
   iconEl.setAttribute("aria-hidden", "true");
-  (0, import_obsidian14.setIcon)(iconEl, getToolIcon(TOOL_TASK));
+  (0, import_obsidian13.setIcon)(iconEl, getToolIcon(TOOL_TASK));
   const labelEl = headerEl.createDiv({ cls: "mesa-subagent-label" });
   labelEl.setText(truncateDescription(description));
   const statusEl = headerEl.createDiv({ cls: "mesa-subagent-status status-running" });
@@ -49476,11 +48953,11 @@ function finalizeSubagentBlock(state, result, isError) {
   state.statusEl.addClass(`status-${state.info.status}`);
   state.statusEl.empty();
   if (state.info.status === "completed") {
-    (0, import_obsidian14.setIcon)(state.statusEl, "check");
+    (0, import_obsidian13.setIcon)(state.statusEl, "check");
     state.wrapperEl.removeClass("error");
     state.wrapperEl.addClass("done");
   } else {
-    (0, import_obsidian14.setIcon)(state.statusEl, "x");
+    (0, import_obsidian13.setIcon)(state.statusEl, "x");
     state.wrapperEl.removeClass("done");
     state.wrapperEl.addClass("error");
   }
@@ -49601,7 +49078,7 @@ function createAsyncSubagentBlock(parentEl, taskToolId, taskInput) {
   headerEl.setAttribute("aria-label", `Background task: ${description} - Initializing - click to expand`);
   const iconEl = headerEl.createDiv({ cls: "mesa-subagent-icon" });
   iconEl.setAttribute("aria-hidden", "true");
-  (0, import_obsidian14.setIcon)(iconEl, getToolIcon(TOOL_TASK));
+  (0, import_obsidian13.setIcon)(iconEl, getToolIcon(TOOL_TASK));
   const labelEl = headerEl.createDiv({ cls: "mesa-subagent-label" });
   labelEl.setText(truncateDescription(description));
   const statusTextEl = headerEl.createDiv({ cls: "mesa-subagent-status-text" });
@@ -49640,9 +49117,9 @@ function finalizeAsyncSubagent(state, result, isError) {
   state.statusEl.addClass(`status-${isError ? "error" : "completed"}`);
   state.statusEl.empty();
   if (isError) {
-    (0, import_obsidian14.setIcon)(state.statusEl, "x");
+    (0, import_obsidian13.setIcon)(state.statusEl, "x");
   } else {
-    (0, import_obsidian14.setIcon)(state.statusEl, "check");
+    (0, import_obsidian13.setIcon)(state.statusEl, "check");
   }
   if (isError) {
     state.wrapperEl.addClass("error");
@@ -49660,7 +49137,7 @@ function markAsyncSubagentOrphaned(state) {
   state.statusTextEl.setText(t10("agent.orphaned"));
   state.statusEl.className = "mesa-subagent-status status-error";
   state.statusEl.empty();
-  (0, import_obsidian14.setIcon)(state.statusEl, "alert-circle");
+  (0, import_obsidian13.setIcon)(state.statusEl, "alert-circle");
   state.wrapperEl.addClass("error");
   state.wrapperEl.addClass("orphaned");
   renderAsyncContentLikeSync(state.contentEl, state.info, "orphaned");
@@ -49687,7 +49164,7 @@ function renderStoredAsyncSubagent(parentEl, subagent) {
   );
   const iconEl = headerEl.createDiv({ cls: "mesa-subagent-icon" });
   iconEl.setAttribute("aria-hidden", "true");
-  (0, import_obsidian14.setIcon)(iconEl, getToolIcon(TOOL_TASK));
+  (0, import_obsidian13.setIcon)(iconEl, getToolIcon(TOOL_TASK));
   const labelEl = headerEl.createDiv({ cls: "mesa-subagent-label" });
   labelEl.setText(truncateDescription(subagent.description));
   const statusTextEl = headerEl.createDiv({ cls: "mesa-subagent-status-text" });
@@ -49708,13 +49185,13 @@ function renderStoredAsyncSubagent(parentEl, subagent) {
   statusEl.setAttribute("aria-label", `Status: ${statusAriaLabel}`);
   switch (displayStatus) {
     case "completed":
-      (0, import_obsidian14.setIcon)(statusEl, "check");
+      (0, import_obsidian13.setIcon)(statusEl, "check");
       break;
     case "error":
-      (0, import_obsidian14.setIcon)(statusEl, "x");
+      (0, import_obsidian13.setIcon)(statusEl, "x");
       break;
     case "orphaned":
-      (0, import_obsidian14.setIcon)(statusEl, "alert-circle");
+      (0, import_obsidian13.setIcon)(statusEl, "alert-circle");
       break;
   }
   const contentEl = wrapperEl.createDiv({ cls: "mesa-subagent-content" });
@@ -49725,7 +49202,7 @@ function renderStoredAsyncSubagent(parentEl, subagent) {
 }
 
 // src/features/chat/rendering/WriteEditRenderer.ts
-var import_obsidian15 = require("obsidian");
+var import_obsidian14 = require("obsidian");
 function shortenPath2(filePath, maxLength = 40) {
   if (!filePath || filePath.trim().toLowerCase() === "file") {
     return t10("tools.names.file");
@@ -49756,7 +49233,7 @@ function createWriteEditBlock(parentEl, toolCall, options = {}) {
   headerEl.setAttribute("role", "button");
   const iconEl = headerEl.createDiv({ cls: "mesa-write-edit-icon" });
   iconEl.setAttribute("aria-hidden", "true");
-  (0, import_obsidian15.setIcon)(iconEl, getToolIcon(toolCall.name));
+  (0, import_obsidian14.setIcon)(iconEl, getToolIcon(toolCall.name));
   const nameEl = headerEl.createDiv({ cls: "mesa-write-edit-name" });
   nameEl.setText(toolLabel);
   const summaryEl = headerEl.createDiv({ cls: "mesa-write-edit-summary" });
@@ -49800,7 +49277,7 @@ function finalizeWriteEditBlock(state, isError) {
   state.statusEl.empty();
   if (isError) {
     state.statusEl.addClass("status-error");
-    (0, import_obsidian15.setIcon)(state.statusEl, "x");
+    (0, import_obsidian14.setIcon)(state.statusEl, "x");
     state.statusEl.setAttribute("aria-label", t10("tools.status.errorAria"));
     if (!state.diffLines) {
       state.contentEl.empty();
@@ -49838,7 +49315,7 @@ function renderStoredWriteEdit(parentEl, toolCall, options = {}) {
   headerEl.setAttribute("role", "button");
   const iconEl = headerEl.createDiv({ cls: "mesa-write-edit-icon" });
   iconEl.setAttribute("aria-hidden", "true");
-  (0, import_obsidian15.setIcon)(iconEl, getToolIcon(toolCall.name));
+  (0, import_obsidian14.setIcon)(iconEl, getToolIcon(toolCall.name));
   const nameEl = headerEl.createDiv({ cls: "mesa-write-edit-name" });
   nameEl.setText(toolLabel);
   const summaryEl = headerEl.createDiv({ cls: "mesa-write-edit-summary" });
@@ -49850,7 +49327,7 @@ function renderStoredWriteEdit(parentEl, toolCall, options = {}) {
   const statusEl = headerEl.createDiv({ cls: "mesa-write-edit-status" });
   if (isError) {
     statusEl.addClass("status-error");
-    (0, import_obsidian15.setIcon)(statusEl, "x");
+    (0, import_obsidian14.setIcon)(statusEl, "x");
   }
   const contentEl = wrapperEl.createDiv({ cls: "mesa-write-edit-content" });
   const row = contentEl.createDiv({ cls: "mesa-write-edit-diff-row" });
@@ -50934,7 +50411,7 @@ var _StreamController = class _StreamController {
     window.setTimeout(() => {
       const { vault } = this.deps.plugin.app;
       const file = vault.getAbstractFileByPath(relativePath);
-      if (file instanceof import_obsidian16.TFile) {
+      if (file instanceof import_obsidian15.TFile) {
         vault.trigger("modify", file);
       } else {
         const parentDir = relativePath.includes("/") ? relativePath.substring(0, relativePath.lastIndexOf("/")) : "";
@@ -51027,7 +50504,7 @@ _StreamController.THINKING_INDICATOR_DELAY = 400;
 var StreamController = _StreamController;
 
 // src/features/chat/rendering/MessageRenderer.ts
-var import_obsidian17 = require("obsidian");
+var import_obsidian16 = require("obsidian");
 
 // src/utils/obsidianCompat.ts
 function getVaultFileByPath(app, filePath) {
@@ -51221,9 +50698,9 @@ var IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([
   "ico"
 ]);
 var IMAGE_EMBED_PATTERN = /!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
-function isImagePath(path25) {
+function isImagePath(path24) {
   var _a3;
-  const ext = (_a3 = path25.split(".").pop()) == null ? void 0 : _a3.toLowerCase();
+  const ext = (_a3 = path24.split(".").pop()) == null ? void 0 : _a3.toLowerCase();
   return ext ? IMAGE_EXTENSIONS.has(ext) : false;
 }
 function resolveImageFile(app, imagePath, sourcePath) {
@@ -51303,7 +50780,6 @@ var MessageRenderer = class {
       supportsRewind: false,
       supportsProviderCommands: false,
       supportsImageAttachments: false,
-      supportsInstructionMode: false,
       supportsMcpTools: false,
       supportsTurnSteer: false,
       reasoningControl: "none"
@@ -51780,7 +51256,7 @@ var MessageRenderer = class {
         renderMarkdown,
         this.app
       );
-      await import_obsidian17.MarkdownRenderer.render(
+      await import_obsidian16.MarkdownRenderer.render(
         this.app,
         processedMarkdown,
         el2,
@@ -51844,7 +51320,7 @@ var MessageRenderer = class {
    */
   addTextCopyButton(textEl, markdown) {
     const copyBtn = textEl.createSpan({ cls: "mesa-text-copy-btn" });
-    (0, import_obsidian17.setIcon)(copyBtn, "copy");
+    (0, import_obsidian16.setIcon)(copyBtn, "copy");
     let feedbackTimeout = null;
     copyBtn.addEventListener("click", (e2) => {
       e2.stopPropagation();
@@ -51862,7 +51338,7 @@ var MessageRenderer = class {
         copyBtn.classList.add("copied");
         feedbackTimeout = window.setTimeout(() => {
           copyBtn.empty();
-          (0, import_obsidian17.setIcon)(copyBtn, "copy");
+          (0, import_obsidian16.setIcon)(copyBtn, "copy");
           copyBtn.classList.remove("copied");
           feedbackTimeout = null;
         }, 1500);
@@ -51877,7 +51353,7 @@ var MessageRenderer = class {
   addUserCopyButton(msgEl, content) {
     const toolbar = this.getOrCreateActionsToolbar(msgEl);
     const copyBtn = toolbar.createSpan({ cls: "mesa-user-msg-copy-btn" });
-    (0, import_obsidian17.setIcon)(copyBtn, "copy");
+    (0, import_obsidian16.setIcon)(copyBtn, "copy");
     copyBtn.setAttribute("aria-label", t10("chat.messages.copyMessage"));
     let feedbackTimeout = null;
     copyBtn.addEventListener("click", (e2) => {
@@ -51894,7 +51370,7 @@ var MessageRenderer = class {
         copyBtn.classList.add("copied");
         feedbackTimeout = window.setTimeout(() => {
           copyBtn.empty();
-          (0, import_obsidian17.setIcon)(copyBtn, "copy");
+          (0, import_obsidian16.setIcon)(copyBtn, "copy");
           copyBtn.classList.remove("copied");
           feedbackTimeout = null;
         }, 1500);
@@ -51906,7 +51382,7 @@ var MessageRenderer = class {
     const toolbar = this.getOrCreateActionsToolbar(msgEl);
     const btn = toolbar.createSpan({ cls: "mesa-message-rewind-btn" });
     if (toolbar.firstChild !== btn) toolbar.insertBefore(btn, toolbar.firstChild);
-    (0, import_obsidian17.setIcon)(btn, "rotate-ccw");
+    (0, import_obsidian16.setIcon)(btn, "rotate-ccw");
     btn.setAttribute("aria-label", t10("chat.rewind.ariaLabel"));
     btn.addEventListener("click", (e2) => {
       e2.stopPropagation();
@@ -51914,7 +51390,7 @@ var MessageRenderer = class {
     });
   }
   showRewindMenu(event, messageId) {
-    const menu = new import_obsidian17.Menu();
+    const menu = new import_obsidian16.Menu();
     this.addRewindMenuItem(menu, messageId, "conversation");
     this.addRewindMenuItem(menu, messageId, "code-and-conversation");
     menu.showAtMouseEvent(event);
@@ -51929,7 +51405,7 @@ var MessageRenderer = class {
           try {
             await ((_a3 = this.rewindCallback) == null ? void 0 : _a3.call(this, messageId, mode));
           } catch (err) {
-            new import_obsidian17.Notice(t10("chat.rewind.failed", { error: err instanceof Error ? err.message : t10("errors.unknown") }));
+            new import_obsidian16.Notice(t10("chat.rewind.failed", { error: err instanceof Error ? err.message : t10("errors.unknown") }));
           }
         });
       });
@@ -51951,46 +51427,6 @@ var MessageRenderer = class {
         this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
       });
     }
-  }
-};
-
-// src/features/chat/services/BangBashService.ts
-var import_child_process9 = require("child_process");
-var TIMEOUT_MS = 3e4;
-var MAX_BUFFER = 1024 * 1024;
-var BangBashService = class {
-  constructor(cwd, enhancedPath) {
-    this.cwd = cwd;
-    this.enhancedPath = enhancedPath;
-  }
-  execute(command) {
-    return new Promise((resolve7) => {
-      (0, import_child_process9.exec)(command, {
-        cwd: this.cwd,
-        env: { ...process.env, PATH: this.enhancedPath },
-        timeout: TIMEOUT_MS,
-        maxBuffer: MAX_BUFFER,
-        shell: process.platform === "win32" ? "cmd.exe" : "/bin/bash"
-      }, (error, stdout, stderr) => {
-        if (error && "killed" in error && error.killed) {
-          const isMaxBuffer = "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-          resolve7({
-            command,
-            stdout: stdout != null ? stdout : "",
-            stderr: stderr != null ? stderr : "",
-            exitCode: 124,
-            error: isMaxBuffer ? "Output exceeded maximum buffer size (1MB)" : `Command timed out after ${TIMEOUT_MS / 1e3}s`
-          });
-          return;
-        }
-        resolve7({
-          command,
-          stdout: stdout != null ? stdout : "",
-          stderr: stderr != null ? stderr : "",
-          exitCode: typeof (error == null ? void 0 : error.code) === "number" ? error.code : error ? 1 : 0
-        });
-      });
-    });
   }
 };
 
@@ -53164,98 +52600,11 @@ var ChatState = class {
   }
 };
 
-// src/features/chat/ui/BangBashModeManager.ts
-var import_obsidian18 = require("obsidian");
-var BangBashModeManager = class {
-  constructor(inputEl, callbacks) {
-    this.state = { active: false, rawCommand: "" };
-    this.isSubmitting = false;
-    this.originalPlaceholder = "";
-    this.inputEl = inputEl;
-    this.callbacks = callbacks;
-    this.originalPlaceholder = inputEl.placeholder;
-  }
-  handleTriggerKey(e2) {
-    if (!this.state.active && this.inputEl.value === "" && e2.key === "!") {
-      if (this.enterMode()) {
-        e2.preventDefault();
-        return true;
-      }
-    }
-    return false;
-  }
-  handleInputChange() {
-    if (!this.state.active) return;
-    this.state.rawCommand = this.inputEl.value;
-  }
-  enterMode() {
-    const wrapper = this.callbacks.getInputWrapper();
-    if (!wrapper) return false;
-    wrapper.addClass("mesa-input-bang-bash-mode");
-    this.state = { active: true, rawCommand: "" };
-    this.inputEl.placeholder = t10("chat.bangBash.placeholder");
-    return true;
-  }
-  exitMode() {
-    const wrapper = this.callbacks.getInputWrapper();
-    if (wrapper) {
-      wrapper.removeClass("mesa-input-bang-bash-mode");
-    }
-    this.state = { active: false, rawCommand: "" };
-    this.inputEl.placeholder = this.originalPlaceholder;
-  }
-  handleKeydown(e2) {
-    if (!this.state.active) return false;
-    if (e2.key === "Enter" && !e2.shiftKey && !e2.isComposing) {
-      e2.preventDefault();
-      if (this.state.rawCommand.trim()) {
-        void this.submit();
-      }
-      return true;
-    }
-    if (e2.key === "Escape" && !e2.isComposing) {
-      e2.preventDefault();
-      this.clear();
-      return true;
-    }
-    return false;
-  }
-  isActive() {
-    return this.state.active;
-  }
-  getRawCommand() {
-    return this.state.rawCommand;
-  }
-  async submit() {
-    if (this.isSubmitting) return;
-    const rawCommand = this.state.rawCommand.trim();
-    if (!rawCommand) return;
-    this.isSubmitting = true;
-    try {
-      this.clear();
-      await this.callbacks.onSubmit(rawCommand);
-    } catch (e2) {
-      new import_obsidian18.Notice(`Command failed: ${e2 instanceof Error ? e2.message : String(e2)}`);
-    } finally {
-      this.isSubmitting = false;
-    }
-  }
-  clear() {
-    var _a3, _b3;
-    this.inputEl.value = "";
-    this.exitMode();
-    (_b3 = (_a3 = this.callbacks).resetInputHeight) == null ? void 0 : _b3.call(_a3);
-  }
-  destroy() {
-    this.exitMode();
-  }
-};
-
 // src/features/chat/ui/FileContext.ts
-var import_obsidian22 = require("obsidian");
+var import_obsidian20 = require("obsidian");
 
 // src/shared/mention/MentionDropdownController.ts
-var import_obsidian19 = require("obsidian");
+var import_obsidian17 = require("obsidian");
 
 // src/utils/externalContext.ts
 var fs21 = __toESM(require("fs"));
@@ -53265,19 +52614,6 @@ function normalizePathForComparison3(p) {
 function normalizePathForDisplay(p) {
   if (!p) return "";
   return p.replace(/\\/g, "/").replace(/\/+$/, "");
-}
-function findConflictingPath(newPath, existingPaths) {
-  const normalizedNew = normalizePathForComparison3(newPath);
-  for (const existing of existingPaths) {
-    const normalizedExisting = normalizePathForComparison3(existing);
-    if (normalizedNew.startsWith(normalizedExisting + "/")) {
-      return { path: existing, type: "parent" };
-    }
-    if (normalizedExisting.startsWith(normalizedNew + "/")) {
-      return { path: existing, type: "child" };
-    }
-  }
-  return null;
 }
 function getFolderName(p) {
   const normalized = normalizePathForDisplay(p);
@@ -53314,34 +52650,6 @@ function buildExternalContextDisplayEntries(externalContexts) {
       displayNameLower: displayName.toLowerCase()
     };
   });
-}
-function validateDirectoryPath(p) {
-  try {
-    const stats = fs21.statSync(p);
-    if (!stats.isDirectory()) {
-      return { valid: false, error: t10("externalContext.notDirectory") };
-    }
-    return { valid: true };
-  } catch (err) {
-    const error = err;
-    if (error.code === "ENOENT") {
-      return { valid: false, error: t10("externalContext.notExist") };
-    }
-    if (error.code === "EACCES") {
-      return { valid: false, error: t10("externalContext.permissionDenied") };
-    }
-    return { valid: false, error: `Cannot access path: ${error.message}` };
-  }
-}
-function isValidDirectoryPath(p) {
-  return validateDirectoryPath(p).valid;
-}
-function filterValidPaths(paths) {
-  return paths.filter(isValidDirectoryPath);
-}
-function isDuplicatePath(newPath, existingPaths) {
-  const normalizedNew = normalizePathForComparison3(newPath);
-  return existingPaths.some((existing) => normalizePathForComparison3(existing) === normalizedNew);
 }
 
 // src/utils/externalContextScanner.ts
@@ -53874,17 +53182,17 @@ var MentionDropdownController = class {
             break;
           case "agent":
           case "agent-folder":
-            (0, import_obsidian19.setIcon)(iconEl, "bot");
+            (0, import_obsidian17.setIcon)(iconEl, "bot");
             break;
           case "context-file":
-            (0, import_obsidian19.setIcon)(iconEl, "folder-open");
+            (0, import_obsidian17.setIcon)(iconEl, "folder-open");
             break;
           case "folder":
           case "context-folder":
-            (0, import_obsidian19.setIcon)(iconEl, "folder");
+            (0, import_obsidian17.setIcon)(iconEl, "folder");
             break;
           default:
-            (0, import_obsidian19.setIcon)(iconEl, "file-text");
+            (0, import_obsidian17.setIcon)(iconEl, "file-text");
         }
         const textEl = itemEl.createSpan({ cls: "mesa-mention-text" });
         switch (item.type) {
@@ -54030,7 +53338,7 @@ var MentionDropdownController = class {
 };
 
 // src/shared/mention/VaultMentionCache.ts
-var import_obsidian20 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 var VaultFileCache = class {
   constructor(app, options = {}) {
     this.app = app;
@@ -54109,7 +53417,7 @@ var VaultFolderCache = class {
     }
   }
   loadFolders() {
-    return this.app.vault.getAllLoadedFiles().filter((file) => file instanceof import_obsidian20.TFolder && isVisibleFolder(file));
+    return this.app.vault.getAllLoadedFiles().filter((file) => file instanceof import_obsidian18.TFolder && isVisibleFolder(file));
   }
 };
 
@@ -54291,11 +53599,11 @@ var FileContextState = class {
       this.attachedFiles.add(file);
     }
   }
-  attachFile(path25) {
-    this.attachedFiles.add(path25);
+  attachFile(path24) {
+    this.attachedFiles.add(path24);
   }
-  detachFile(path25) {
-    this.attachedFiles.delete(path25);
+  detachFile(path24) {
+    this.attachedFiles.delete(path24);
   }
   clearAttachments() {
     this.attachedFiles.clear();
@@ -54319,7 +53627,7 @@ var FileContextState = class {
 };
 
 // src/features/chat/ui/file-context/view/FileChipsView.ts
-var import_obsidian21 = require("obsidian");
+var import_obsidian19 = require("obsidian");
 var FileChipsView = class {
   constructor(containerEl, callbacks) {
     this.containerEl = containerEl;
@@ -54349,7 +53657,7 @@ var FileChipsView = class {
   renderFileChip(filePath, onRemove) {
     const chipEl = this.fileIndicatorEl.createDiv({ cls: "mesa-file-chip" });
     const iconEl = chipEl.createSpan({ cls: "mesa-file-chip-icon" });
-    (0, import_obsidian21.setIcon)(iconEl, "file-text");
+    (0, import_obsidian19.setIcon)(iconEl, "file-text");
     const normalizedPath = filePath.replace(/\\/g, "/");
     const filename = normalizedPath.split("/").pop() || filePath;
     const nameEl = chipEl.createSpan({ cls: "mesa-file-chip-name" });
@@ -54397,14 +53705,14 @@ var FileContextManager = class {
       onOpenFile: (filePath) => {
         void (async () => {
           const file = this.app.vault.getAbstractFileByPath(filePath);
-          if (!(file instanceof import_obsidian22.TFile)) {
-            new import_obsidian22.Notice(`Could not open file: ${filePath}`);
+          if (!(file instanceof import_obsidian20.TFile)) {
+            new import_obsidian20.Notice(`Could not open file: ${filePath}`);
             return;
           }
           try {
             await this.app.workspace.getLeaf().openFile(file);
           } catch (error) {
-            new import_obsidian22.Notice(`Failed to open file: ${error instanceof Error ? error.message : String(error)}`);
+            new import_obsidian20.Notice(`Failed to open file: ${error instanceof Error ? error.message : String(error)}`);
           }
         })();
       }
@@ -54435,10 +53743,10 @@ var FileContextManager = class {
       }
     );
     this.deleteEventRef = this.app.vault.on("delete", (file) => {
-      if (file instanceof import_obsidian22.TFile) this.handleFileDeleted(file.path);
+      if (file instanceof import_obsidian20.TFile) this.handleFileDeleted(file.path);
     });
     this.renameEventRef = this.app.vault.on("rename", (file, oldPath) => {
-      if (file instanceof import_obsidian22.TFile) this.handleFileRenamed(oldPath, file.path);
+      if (file instanceof import_obsidian20.TFile) this.handleFileRenamed(oldPath, file.path);
     });
   }
   /** Returns the current note path (shown as chip). */
@@ -54638,7 +53946,7 @@ var FileContextManager = class {
 };
 
 // src/features/chat/ui/ImageContext.ts
-var import_obsidian23 = require("obsidian");
+var import_obsidian21 = require("obsidian");
 var path23 = __toESM(require("path"));
 var MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 var IMAGE_EXTENSIONS2 = {
@@ -54796,7 +54104,7 @@ var ImageContextManager = class {
   }
   async addImageFromFile(file, source) {
     if (!this.enabled) {
-      new import_obsidian23.Notice(t10("notices.imageNotSupported"));
+      new import_obsidian21.Notice(t10("notices.imageNotSupported"));
       return false;
     }
     if (file.size > MAX_IMAGE_SIZE) {
@@ -54928,17 +54236,15 @@ var ImageContextManager = class {
         userMessage = `${message} (Permission denied)`;
       }
     }
-    new import_obsidian23.Notice(userMessage);
+    new import_obsidian21.Notice(userMessage);
   }
 };
 
 // src/features/chat/ui/InputToolbar.ts
-var import_obsidian24 = require("obsidian");
-var os12 = __toESM(require("os"));
-var path24 = __toESM(require("path"));
+var import_obsidian22 = require("obsidian");
 function runToolbarAction(action, failureMessage) {
   void action().catch(() => {
-    new import_obsidian24.Notice(failureMessage);
+    new import_obsidian22.Notice(failureMessage);
   });
 }
 var activePopoverClose = null;
@@ -54947,7 +54253,7 @@ function closeActiveToolbarPopover() {
   activePopoverClose = null;
 }
 function bindToolbarPopover(containerEl, triggerEl, dropdownEl, onOpen) {
-  const openClass = containerEl.classList.contains("mesa-model-selector") ? "open" : "open";
+  const openClass = "open";
   const close = () => {
     containerEl.removeClass(openClass);
     document.removeEventListener("mousedown", onDocumentMouseDown, true);
@@ -54988,17 +54294,6 @@ function bindToolbarPopover(containerEl, triggerEl, dropdownEl, onOpen) {
   });
   return close;
 }
-function translateReasoningLabel(value, fallbackLabel) {
-  const candidates = [value, fallbackLabel].map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  for (const candidate of candidates) {
-    const key = `ui.reasoningLevel.${candidate}`;
-    const translated = t10(key);
-    if (translated !== key) {
-      return translated;
-    }
-  }
-  return fallbackLabel;
-}
 var SendStopButton = class {
   constructor(parentEl, callbacks) {
     this.callbacks = callbacks;
@@ -55028,36 +54323,30 @@ var SendStopButton = class {
       this.buttonEl.addClass("streaming");
       this.buttonEl.setAttribute("aria-label", t10("ui.stopGeneration"));
       this.buttonEl.setAttribute("title", t10("ui.stopGeneration"));
-      (0, import_obsidian24.setIcon)(this.buttonEl, "square");
+      (0, import_obsidian22.setIcon)(this.buttonEl, "square");
       return;
     }
     if (hasContent) {
       this.buttonEl.addClass("ready");
       this.buttonEl.setAttribute("aria-label", t10("ui.sendMessage"));
       this.buttonEl.setAttribute("title", t10("ui.sendMessage"));
-      (0, import_obsidian24.setIcon)(this.buttonEl, "arrow-up");
+      (0, import_obsidian22.setIcon)(this.buttonEl, "arrow-up");
       return;
     }
     this.buttonEl.addClass("disabled");
     this.buttonEl.setAttribute("aria-label", t10("ui.sendMessage"));
     this.buttonEl.removeAttribute("title");
-    (0, import_obsidian24.setIcon)(this.buttonEl, "arrow-up");
+    (0, import_obsidian22.setIcon)(this.buttonEl, "arrow-up");
   }
 };
 var ModelSelector = class {
-  constructor(parentEl, callbacks, options) {
+  constructor(parentEl, callbacks) {
     this.buttonEl = null;
     this.dropdownEl = null;
     this.closePopover = null;
-    this.mcpServerSelector = null;
-    var _a3;
     this.callbacks = callbacks;
-    this.mcpServerSelector = (_a3 = options == null ? void 0 : options.mcpServerSelector) != null ? _a3 : null;
     this.container = parentEl.createDiv({ cls: "mesa-model-selector" });
     this.render();
-  }
-  setMcpServerSelector(selector) {
-    this.mcpServerSelector = selector;
   }
   getAvailableModels() {
     var _a3, _b3;
@@ -55141,138 +54430,9 @@ var ModelSelector = class {
         (_a4 = this.closePopover) == null ? void 0 : _a4.call(this);
       });
     }
-    this.renderExtrasSection();
-  }
-  renderExtrasSection() {
-    var _a3, _b3, _c2;
-    if (!this.dropdownEl) return;
-    const settings = this.callbacks.getSettings();
-    const uiConfig = this.callbacks.getUIConfig();
-    const capabilities = this.callbacks.getCapabilities();
-    const model = settings.model;
-    const sections = [];
-    const reasoningOptions = uiConfig.getReasoningOptions(model, settings);
-    const defaultReasoning = uiConfig.getDefaultReasoningValue(model, settings);
-    const showReasoning = capabilities.reasoningControl !== "none" && reasoningOptions.length > 0 && !(reasoningOptions.length === 1 && ((_a3 = reasoningOptions[0]) == null ? void 0 : _a3.value) === defaultReasoning);
-    if (showReasoning) {
-      const adaptive = uiConfig.isAdaptiveReasoningModel(model, settings);
-      const currentValue = adaptive ? settings.effortLevel : settings.thinkingBudget;
-      sections.push({
-        title: "",
-        render: (parent) => {
-          this.renderReasoningSelectRow(
-            parent,
-            reasoningOptions,
-            currentValue,
-            adaptive ? t10("ui.effort") : t10("ui.thinking"),
-            async (nextValue) => {
-              if (adaptive) {
-                await this.callbacks.onEffortLevelChange(nextValue);
-              } else {
-                await this.callbacks.onThinkingBudgetChange(nextValue);
-              }
-            },
-            adaptive ? t10("notices.failedToChangeEffort") : t10("notices.failedToChangeThinking")
-          );
-        }
-      });
-    }
-    const tierConfig = (_c2 = (_b3 = uiConfig.getServiceTierToggle) == null ? void 0 : _b3.call(uiConfig, settings)) != null ? _c2 : null;
-    if (tierConfig) {
-      const currentTier = settings.serviceTier;
-      const isActive = currentTier === tierConfig.activeValue;
-      sections.push({
-        title: t10("ui.fastMode"),
-        render: (parent) => {
-          const row = parent.createDiv({ cls: "mesa-composer-popover-row" });
-          row.createSpan({ cls: "mesa-composer-popover-row-label", text: tierConfig.activeLabel });
-          const tierBtn = row.createSpan({ cls: "mesa-composer-popover-tier" });
-          if (isActive) tierBtn.addClass("active");
-          (0, import_obsidian24.setIcon)(tierBtn, "zap");
-          tierBtn.setAttribute("title", t10("ui.fastMode"));
-          tierBtn.addEventListener("click", (e2) => {
-            e2.stopPropagation();
-            runToolbarAction(async () => {
-              const next = currentTier === tierConfig.activeValue ? tierConfig.inactiveValue : tierConfig.activeValue;
-              await this.callbacks.onServiceTierChange(next);
-              this.renderOptions();
-            }, t10("notices.failedToChangeServiceTier"));
-          });
-        }
-      });
-    }
-    if (capabilities.supportsMcpTools && this.mcpServerSelector) {
-      sections.push({
-        title: t10("ui.mcpServers"),
-        render: (parent) => {
-          var _a4;
-          (_a4 = this.mcpServerSelector) == null ? void 0 : _a4.renderIntoPopover(parent);
-        }
-      });
-    }
-    if (sections.length === 0) return;
-    const header = this.dropdownEl.createDiv({ cls: "mesa-composer-popover-section" });
-    header.setText(t10("ui.modelExtras"));
-    for (const section of sections) {
-      if (section.title.trim()) {
-        const sectionHeader = this.dropdownEl.createDiv({ cls: "mesa-composer-popover-section" });
-        sectionHeader.setText(section.title);
-      }
-      const body = this.dropdownEl.createDiv({ cls: "mesa-composer-popover-extras-body" });
-      section.render(body);
-    }
-  }
-  renderReasoningSelectRow(parent, options, currentValue, labelPrefix, onSelect, failureMessage) {
-    var _a3, _b3, _c2, _d;
-    const row = parent.createDiv({ cls: "mesa-composer-extra-row" });
-    row.createSpan({ cls: "mesa-composer-extra-label", text: labelPrefix });
-    const select = row.createDiv({ cls: "mesa-composer-extra-select" });
-    const currentOption = (_a3 = options.find((option) => option.value === currentValue)) != null ? _a3 : options[0];
-    const currentLabel = translateReasoningLabel(
-      (_b3 = currentOption == null ? void 0 : currentOption.value) != null ? _b3 : "",
-      (_c2 = currentOption == null ? void 0 : currentOption.label) != null ? _c2 : t10("ui.unknown")
-    );
-    const trigger = select.createSpan({ cls: "mesa-composer-extra-select-value" });
-    trigger.setText(currentLabel);
-    const menu = select.createDiv({ cls: "mesa-composer-extra-select-menu" });
-    for (const option of options) {
-      const item = menu.createDiv({ cls: "mesa-composer-extra-select-option" });
-      if (option.value === currentValue) {
-        item.addClass("selected");
-      }
-      item.setText(translateReasoningLabel(option.value, option.label));
-      if (option.tokens !== void 0) {
-        const tokens = (_d = option.tokens) != null ? _d : 0;
-        item.setAttribute(
-          "title",
-          tokens > 0 ? t10("ui.tokens", { count: tokens.toLocaleString() }) : t10("ui.disabled")
-        );
-      }
-      item.addEventListener("click", (e2) => {
-        e2.stopPropagation();
-        select.removeClass("open");
-        if (option.value === currentValue) {
-          return;
-        }
-        runToolbarAction(async () => {
-          await onSelect(option.value);
-          this.renderOptions();
-        }, failureMessage);
-      });
-    }
-    trigger.addEventListener("click", (e2) => {
-      e2.stopPropagation();
-      const willOpen = !select.hasClass("open");
-      parent.ownerDocument.querySelectorAll(".mesa-composer-extra-select.open").forEach((el2) => {
-        el2.removeClass("open");
-      });
-      if (willOpen) {
-        select.addClass("open");
-      }
-    });
   }
 };
-var ModePill = class _ModePill {
+var ModePill = class {
   constructor(parentEl, callbacks) {
     this.buttonEl = null;
     this.dropdownEl = null;
@@ -55281,10 +54441,6 @@ var ModePill = class _ModePill {
     this.callbacks = callbacks;
     this.container = parentEl.createDiv({ cls: "mesa-composer-pill mesa-mode-pill" });
     this.render();
-  }
-  /** @deprecated Use ModePill — kept as alias for migration. */
-  static fromPermissionToggle(parentEl, callbacks) {
-    return new _ModePill(parentEl, callbacks);
   }
   setVisible(visible) {
     this.visible = visible;
@@ -55311,15 +54467,8 @@ var ModePill = class _ModePill {
     const uiConfig = this.callbacks.getUIConfig();
     return (_b3 = (_a3 = uiConfig.getPermissionModeToggle) == null ? void 0 : _a3.call(uiConfig)) != null ? _b3 : null;
   }
-  getModeOptions(toggleConfig, supportsPlan) {
+  getModeOptions(toggleConfig) {
     const options = [];
-    if (supportsPlan && toggleConfig.planValue) {
-      options.push({
-        value: toggleConfig.planValue,
-        label: t10("ui.modePlan"),
-        description: t10("ui.permissionPlanHint")
-      });
-    }
     options.push({
       value: toggleConfig.inactiveValue,
       label: t10("ui.modeSafe"),
@@ -55336,32 +54485,27 @@ var ModePill = class _ModePill {
     var _a3, _b3, _c2, _d;
     if (!this.buttonEl) return;
     const toggleConfig = this.getToggleConfig();
-    const capabilities = this.callbacks.getCapabilities();
     if (!this.visible || !toggleConfig) {
       this.container.addClass("mesa-hidden");
       return;
     }
     this.container.removeClass("mesa-hidden");
     const mode = this.callbacks.getSettings().permissionMode;
-    const supportsPlan = Boolean(toggleConfig.planValue) && capabilities.supportsPlanMode;
-    const options = this.getModeOptions(toggleConfig, supportsPlan);
+    const options = this.getModeOptions(toggleConfig);
     const current = (_a3 = options.find((option) => option.value === mode)) != null ? _a3 : options[0];
     this.buttonEl.empty();
     const labelEl = this.buttonEl.createSpan({ cls: "mesa-composer-pill-label" });
     labelEl.setText((_b3 = current == null ? void 0 : current.label) != null ? _b3 : t10("ui.modeAuto"));
     labelEl.setAttr("title", (_c2 = current == null ? void 0 : current.description) != null ? _c2 : "");
     this.buttonEl.setAttr("title", (_d = current == null ? void 0 : current.description) != null ? _d : "");
-    this.container.toggleClass("plan-active", mode === toggleConfig.planValue && supportsPlan);
   }
   renderOptions() {
     if (!this.dropdownEl) return;
     this.dropdownEl.empty();
     const toggleConfig = this.getToggleConfig();
     if (!toggleConfig) return;
-    const capabilities = this.callbacks.getCapabilities();
-    const supportsPlan = Boolean(toggleConfig.planValue) && capabilities.supportsPlanMode;
     const currentMode = this.callbacks.getSettings().permissionMode;
-    const options = this.getModeOptions(toggleConfig, supportsPlan);
+    const options = this.getModeOptions(toggleConfig);
     for (const option of options) {
       const optionEl = this.dropdownEl.createDiv({ cls: "mesa-composer-popover-option" });
       if (option.value === currentMode) {
@@ -55386,1159 +54530,20 @@ var ModePill = class _ModePill {
     }
   }
 };
-var ExternalContextSelector = class {
-  constructor(parentEl, callbacks) {
-    this.iconEl = null;
-    this.badgeEl = null;
-    this.dropdownEl = null;
-    /**
-     * Current external context paths. May contain:
-     * - Persistent paths only (new sessions via clearExternalContexts)
-     * - Restored session paths (loaded sessions via setExternalContexts)
-     * - Mixed paths during active sessions
-     */
-    this.externalContextPaths = [];
-    /** Paths that persist across all sessions (stored in settings). */
-    this.persistentPaths = /* @__PURE__ */ new Set();
-    this.onChangeCallback = null;
-    this.onPersistenceChangeCallback = null;
-    this.callbacks = callbacks;
-    this.container = parentEl.createDiv({ cls: "mesa-external-context-selector" });
-    this.render();
-  }
-  setOnChange(callback) {
-    this.onChangeCallback = callback;
-  }
-  setOnPersistenceChange(callback) {
-    this.onPersistenceChangeCallback = callback;
-  }
-  getExternalContexts() {
-    return [...this.externalContextPaths];
-  }
-  getPersistentPaths() {
-    return [...this.persistentPaths];
-  }
-  setPersistentPaths(paths) {
-    var _a3;
-    const validPaths = filterValidPaths(paths);
-    const invalidPaths = paths.filter((p) => !validPaths.includes(p));
-    this.persistentPaths = new Set(validPaths);
-    this.mergePersistentPaths();
-    this.updateDisplay();
-    this.renderDropdown();
-    if (invalidPaths.length > 0) {
-      const pathNames = invalidPaths.map((p) => this.shortenPath(p)).join(", ");
-      new import_obsidian24.Notice(t10("notices.removedInvalidFolderPaths", {
-        count: invalidPaths.length,
-        paths: pathNames
-      }), 5e3);
-      (_a3 = this.onPersistenceChangeCallback) == null ? void 0 : _a3.call(this, [...this.persistentPaths]);
-    }
-  }
-  togglePersistence(path25) {
-    var _a3;
-    if (this.persistentPaths.has(path25)) {
-      this.persistentPaths.delete(path25);
-    } else {
-      if (!isValidDirectoryPath(path25)) {
-        new import_obsidian24.Notice(t10("notices.cannotPersistFolder", { path: this.shortenPath(path25) }), 4e3);
-        return;
-      }
-      this.persistentPaths.add(path25);
-    }
-    (_a3 = this.onPersistenceChangeCallback) == null ? void 0 : _a3.call(this, [...this.persistentPaths]);
-    this.renderDropdown();
-  }
-  mergePersistentPaths() {
-    const pathSet = new Set(this.externalContextPaths);
-    for (const path25 of this.persistentPaths) {
-      pathSet.add(path25);
-    }
-    this.externalContextPaths = [...pathSet];
-  }
-  /**
-   * Restore exact external context paths from a saved conversation.
-   * Does NOT merge with persistent paths - preserves the session's historical state.
-   * Use clearExternalContexts() for new sessions to start with current persistent paths.
-   */
-  setExternalContexts(paths) {
-    this.externalContextPaths = [...paths];
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  /**
-   * Remove a path from external contexts (and persistent paths if applicable).
-   * Exposed for testing the remove button behavior.
-   */
-  removePath(pathStr) {
-    var _a3, _b3;
-    this.externalContextPaths = this.externalContextPaths.filter((p) => p !== pathStr);
-    if (this.persistentPaths.has(pathStr)) {
-      this.persistentPaths.delete(pathStr);
-      (_a3 = this.onPersistenceChangeCallback) == null ? void 0 : _a3.call(this, [...this.persistentPaths]);
-    }
-    (_b3 = this.onChangeCallback) == null ? void 0 : _b3.call(this, this.externalContextPaths);
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  /**
-   * Add an external context path programmatically (e.g., from /add-dir command).
-   * Validates the path and handles duplicates/conflicts.
-   * @param pathInput - Path string (supports ~/ expansion)
-   * @returns Result with success status and normalized path, or error message on failure
-   */
-  addExternalContext(pathInput) {
-    var _a3;
-    const trimmed = pathInput == null ? void 0 : pathInput.trim();
-    if (!trimmed) {
-      return { success: false, error: t10("notices.noPathProvided") };
-    }
-    let cleanPath = trimmed;
-    if (cleanPath.startsWith('"') && cleanPath.endsWith('"') || cleanPath.startsWith("'") && cleanPath.endsWith("'")) {
-      cleanPath = cleanPath.slice(1, -1);
-    }
-    const expandedPath = expandHomePath(cleanPath);
-    const normalizedPath = normalizePathForFilesystem(expandedPath);
-    if (!path24.isAbsolute(normalizedPath)) {
-      return { success: false, error: t10("notices.pathMustBeAbsolute") };
-    }
-    const validation = validateDirectoryPath(normalizedPath);
-    if (!validation.valid) {
-      return { success: false, error: `${validation.error}: ${pathInput}` };
-    }
-    if (isDuplicatePath(normalizedPath, this.externalContextPaths)) {
-      return { success: false, error: t10("notices.folderAlreadyAdded") };
-    }
-    const conflict = findConflictingPath(normalizedPath, this.externalContextPaths);
-    if (conflict) {
-      return { success: false, error: this.formatConflictMessage(normalizedPath, conflict) };
-    }
-    this.externalContextPaths = [...this.externalContextPaths, normalizedPath];
-    (_a3 = this.onChangeCallback) == null ? void 0 : _a3.call(this, this.externalContextPaths);
-    this.updateDisplay();
-    this.renderDropdown();
-    return { success: true, normalizedPath };
-  }
-  /**
-   * Clear session-only external context paths (call on new conversation).
-   * Uses persistent paths from settings if provided, otherwise falls back to local cache.
-   * Validates paths before using them (silently filters invalid during session init).
-   */
-  clearExternalContexts(persistentPathsFromSettings) {
-    if (persistentPathsFromSettings) {
-      const validPaths = filterValidPaths(persistentPathsFromSettings);
-      this.persistentPaths = new Set(validPaths);
-    }
-    this.externalContextPaths = [...this.persistentPaths];
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  render() {
-    this.container.empty();
-    const iconWrapper = this.container.createDiv({ cls: "mesa-external-context-icon-wrapper" });
-    this.iconEl = iconWrapper.createDiv({ cls: "mesa-external-context-icon" });
-    (0, import_obsidian24.setIcon)(this.iconEl, "folder");
-    this.badgeEl = iconWrapper.createDiv({ cls: "mesa-external-context-badge" });
-    this.updateDisplay();
-    iconWrapper.addEventListener("click", (e2) => {
-      e2.stopPropagation();
-      void this.openFolderPicker();
-    });
-    this.dropdownEl = this.container.createDiv({ cls: "mesa-external-context-dropdown" });
-    this.renderDropdown();
-  }
-  async openFolderPicker() {
-    var _a3;
-    try {
-      const { remote } = require("electron");
-      if (!remote) {
-        throw new Error("Electron remote API is unavailable");
-      }
-      const result = await remote.dialog.showOpenDialog({
-        properties: ["openDirectory"],
-        title: t10("ui.selectExternalContextFolder")
-      });
-      if (!result.canceled && result.filePaths.length > 0) {
-        const selectedPath = result.filePaths[0];
-        if (isDuplicatePath(selectedPath, this.externalContextPaths)) {
-          new import_obsidian24.Notice(t10("notices.folderAlreadyAdded"), 3e3);
-          return;
-        }
-        const conflict = findConflictingPath(selectedPath, this.externalContextPaths);
-        if (conflict) {
-          new import_obsidian24.Notice(this.formatConflictMessage(selectedPath, conflict), 5e3);
-          return;
-        }
-        this.externalContextPaths = [...this.externalContextPaths, selectedPath];
-        (_a3 = this.onChangeCallback) == null ? void 0 : _a3.call(this, this.externalContextPaths);
-        this.updateDisplay();
-        this.renderDropdown();
-      }
-    } catch (e2) {
-      new import_obsidian24.Notice(t10("notices.unableToOpenFolderPicker"), 5e3);
-    }
-  }
-  /** Formats a conflict error message for display. */
-  formatConflictMessage(newPath, conflict) {
-    const shortNew = this.shortenPath(newPath);
-    const shortExisting = this.shortenPath(conflict.path);
-    return conflict.type === "parent" ? t10("notices.folderConflictInside", { newPath: shortNew, existingPath: shortExisting }) : t10("notices.folderConflictContains", { newPath: shortNew, existingPath: shortExisting });
-  }
-  renderDropdown() {
-    if (!this.dropdownEl) return;
-    this.dropdownEl.empty();
-    const headerEl = this.dropdownEl.createDiv({ cls: "mesa-external-context-header" });
-    headerEl.setText(t10("ui.externalContexts"));
-    const hintEl = this.dropdownEl.createDiv({ cls: "mesa-external-context-hint" });
-    hintEl.setText(t10("ui.externalFoldersHint"));
-    const listEl = this.dropdownEl.createDiv({ cls: "mesa-external-context-list" });
-    if (this.externalContextPaths.length === 0) {
-      const emptyEl = listEl.createDiv({ cls: "mesa-external-context-empty" });
-      emptyEl.setText(t10("ui.clickFolderToAdd"));
-    } else {
-      for (const pathStr of this.externalContextPaths) {
-        const itemEl = listEl.createDiv({ cls: "mesa-external-context-item" });
-        const pathTextEl = itemEl.createSpan({ cls: "mesa-external-context-text" });
-        const displayPath = this.shortenPath(pathStr);
-        pathTextEl.setText(displayPath);
-        pathTextEl.setAttribute("title", pathStr);
-        const isPersistent = this.persistentPaths.has(pathStr);
-        const lockBtn = itemEl.createSpan({ cls: "mesa-external-context-lock" });
-        if (isPersistent) {
-          lockBtn.addClass("locked");
-        }
-        (0, import_obsidian24.setIcon)(lockBtn, isPersistent ? "lock" : "unlock");
-        lockBtn.setAttribute("title", isPersistent ? t10("ui.persistent") : t10("ui.sessionOnly"));
-        lockBtn.addEventListener("click", (e2) => {
-          e2.stopPropagation();
-          this.togglePersistence(pathStr);
-        });
-        const removeBtn = itemEl.createSpan({ cls: "mesa-external-context-remove" });
-        (0, import_obsidian24.setIcon)(removeBtn, "x");
-        removeBtn.setAttribute("title", t10("ui.removePath"));
-        removeBtn.addEventListener("click", (e2) => {
-          e2.stopPropagation();
-          this.removePath(pathStr);
-        });
-      }
-    }
-  }
-  /** Shorten path for display (replace home dir with ~) */
-  shortenPath(fullPath) {
-    try {
-      const homeDir = os12.homedir();
-      const normalize3 = (value) => value.replace(/\\/g, "/");
-      const normalizedFull = normalize3(fullPath);
-      const normalizedHome = normalize3(homeDir);
-      const compareFull = process.platform === "win32" ? normalizedFull.toLowerCase() : normalizedFull;
-      const compareHome = process.platform === "win32" ? normalizedHome.toLowerCase() : normalizedHome;
-      if (compareFull.startsWith(compareHome)) {
-        const remainder = normalizedFull.slice(normalizedHome.length);
-        return "~" + remainder;
-      }
-    } catch (e2) {
-    }
-    return fullPath;
-  }
-  updateDisplay() {
-    if (!this.iconEl || !this.badgeEl) return;
-    const count = this.externalContextPaths.length;
-    if (count > 0) {
-      this.iconEl.addClass("active");
-      this.iconEl.removeAttribute("title");
-      if (count > 1) {
-        this.badgeEl.setText(String(count));
-        this.badgeEl.addClass("visible");
-      } else {
-        this.badgeEl.removeClass("visible");
-      }
-    } else {
-      this.iconEl.removeClass("active");
-      this.iconEl.removeAttribute("title");
-      this.badgeEl.removeClass("visible");
-    }
-  }
-};
-var McpServerSelector = class {
-  constructor(parentEl) {
-    this.iconEl = null;
-    this.badgeEl = null;
-    this.dropdownEl = null;
-    this.mcpManager = null;
-    this.enabledServers = /* @__PURE__ */ new Set();
-    this.onChangeCallback = null;
-    this.visible = true;
-    this.container = parentEl.createDiv({ cls: "mesa-mcp-selector" });
-    this.render();
-  }
-  setVisible(visible) {
-    this.visible = visible;
-    if (!visible) {
-      this.container.addClass("mesa-hidden");
-    } else {
-      this.updateDisplay();
-    }
-  }
-  setMcpManager(manager) {
-    var _a3;
-    this.mcpManager = manager;
-    if (!manager && this.enabledServers.size > 0) {
-      this.enabledServers.clear();
-      (_a3 = this.onChangeCallback) == null ? void 0 : _a3.call(this, this.enabledServers);
-    }
-    this.pruneEnabledServers();
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  setOnChange(callback) {
-    this.onChangeCallback = callback;
-  }
-  getEnabledServers() {
-    return new Set(this.enabledServers);
-  }
-  addMentionedServers(names) {
-    let changed = false;
-    for (const name of names) {
-      if (!this.enabledServers.has(name)) {
-        this.enabledServers.add(name);
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.updateDisplay();
-      this.renderDropdown();
-    }
-  }
-  clearEnabled() {
-    this.enabledServers.clear();
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  setEnabledServers(names) {
-    this.enabledServers = new Set(names);
-    this.pruneEnabledServers();
-    this.updateDisplay();
-    this.renderDropdown();
-  }
-  pruneEnabledServers() {
-    var _a3;
-    if (!this.mcpManager) return;
-    const activeNames = new Set(this.mcpManager.getServers().filter((s2) => s2.enabled).map((s2) => s2.name));
-    let changed = false;
-    for (const name of this.enabledServers) {
-      if (!activeNames.has(name)) {
-        this.enabledServers.delete(name);
-        changed = true;
-      }
-    }
-    if (changed) {
-      (_a3 = this.onChangeCallback) == null ? void 0 : _a3.call(this, this.enabledServers);
-    }
-  }
-  render() {
-    this.container.empty();
-    const iconWrapper = this.container.createDiv({ cls: "mesa-mcp-selector-icon-wrapper" });
-    this.iconEl = iconWrapper.createDiv({ cls: "mesa-mcp-selector-icon" });
-    appendMcpIcon(this.iconEl);
-    this.badgeEl = iconWrapper.createDiv({ cls: "mesa-mcp-selector-badge" });
-    this.updateDisplay();
-    this.dropdownEl = this.container.createDiv({ cls: "mesa-mcp-selector-dropdown" });
-    this.renderDropdown();
-    this.container.addEventListener("mouseenter", () => {
-      this.renderDropdown();
-    });
-  }
-  renderDropdown() {
-    if (!this.dropdownEl) return;
-    this.pruneEnabledServers();
-    this.dropdownEl.empty();
-    this.renderServerList(this.dropdownEl);
-  }
-  /** Renders MCP server checkboxes into a model-dropdown extras section. */
-  renderIntoPopover(parentEl) {
-    this.pruneEnabledServers();
-    parentEl.empty();
-    this.renderServerList(parentEl);
-  }
-  renderServerList(listEl) {
-    var _a3;
-    const allServers = ((_a3 = this.mcpManager) == null ? void 0 : _a3.getServers()) || [];
-    const servers = allServers.filter((s2) => s2.enabled);
-    if (servers.length === 0) {
-      const emptyEl = listEl.createDiv({ cls: "mesa-composer-popover-empty" });
-      emptyEl.setText(allServers.length === 0 ? t10("ui.noMcpConfigured") : t10("ui.allMcpDisabled"));
-      return;
-    }
-    for (const server of servers) {
-      this.renderServerItem(listEl, server);
-    }
-  }
-  renderServerItem(listEl, server) {
-    const itemEl = listEl.createDiv({ cls: "mesa-composer-popover-mcp-item mesa-mcp-selector-item" });
-    itemEl.dataset.serverName = server.name;
-    const isEnabled = this.enabledServers.has(server.name);
-    if (isEnabled) {
-      itemEl.addClass("enabled");
-    }
-    const checkEl = itemEl.createDiv({ cls: "mesa-composer-popover-mcp-check mesa-mcp-selector-check" });
-    if (isEnabled) {
-      appendCheckIcon(checkEl);
-    }
-    const nameEl = itemEl.createSpan({ cls: "mesa-mcp-selector-item-name" });
-    nameEl.setText(server.name);
-    if (server.contextSaving) {
-      const csEl = itemEl.createSpan({ cls: "mesa-mcp-selector-cs-badge" });
-      csEl.setText("@");
-      csEl.setAttribute("title", t10("ui.contextSaving", { name: server.name }));
-    }
-    itemEl.addEventListener("mousedown", (e2) => {
-      e2.preventDefault();
-      e2.stopPropagation();
-      this.toggleServer(server.name, itemEl);
-    });
-  }
-  toggleServer(name, itemEl) {
-    var _a3;
-    if (this.enabledServers.has(name)) {
-      this.enabledServers.delete(name);
-    } else {
-      this.enabledServers.add(name);
-    }
-    const isEnabled = this.enabledServers.has(name);
-    const checkEl = itemEl.querySelector(".mesa-mcp-selector-check");
-    if (isEnabled) {
-      itemEl.addClass("enabled");
-      if (checkEl) appendCheckIcon(checkEl);
-    } else {
-      itemEl.removeClass("enabled");
-      if (checkEl) checkEl.empty();
-    }
-    this.updateDisplay();
-    (_a3 = this.onChangeCallback) == null ? void 0 : _a3.call(this, this.enabledServers);
-  }
-  updateDisplay() {
-    var _a3;
-    this.pruneEnabledServers();
-    if (!this.iconEl || !this.badgeEl) return;
-    const count = this.enabledServers.size;
-    const hasServers = (((_a3 = this.mcpManager) == null ? void 0 : _a3.getServers().length) || 0) > 0;
-    if (!hasServers || !this.visible) {
-      this.container.addClass("mesa-hidden");
-      return;
-    }
-    this.container.removeClass("mesa-hidden");
-    if (count > 0) {
-      this.iconEl.addClass("active");
-      this.iconEl.setAttribute("title", t10("ui.mcpEnabledCount", { count }));
-      if (count > 1) {
-        this.badgeEl.setText(String(count));
-        this.badgeEl.addClass("visible");
-      } else {
-        this.badgeEl.removeClass("visible");
-      }
-    } else {
-      this.iconEl.removeClass("active");
-      this.iconEl.setAttribute("title", t10("ui.mcpServersClick"));
-      this.badgeEl.removeClass("visible");
-    }
-  }
-};
-var ContextUsageMeter = class {
-  constructor(parentEl) {
-    this.fillPath = null;
-    this.percentEl = null;
-    this.circumference = 0;
-    this.container = parentEl.createDiv({ cls: "mesa-context-meter" });
-    this.render();
-    this.container.addClass("mesa-hidden");
-  }
-  setVisible(visible) {
-    this.container.toggleClass("mesa-hidden", !visible);
-  }
-  render() {
-    const size = 18;
-    const strokeWidth = 2;
-    const radius = (size - strokeWidth) / 2;
-    const cx2 = size / 2;
-    const cy = size / 2;
-    const startAngle = 150;
-    const endAngle = 390;
-    const arcDegrees = endAngle - startAngle;
-    const arcRadians = arcDegrees * Math.PI / 180;
-    this.circumference = radius * arcRadians;
-    const startRad = startAngle * Math.PI / 180;
-    const endRad = endAngle * Math.PI / 180;
-    const x1 = cx2 + radius * Math.cos(startRad);
-    const y1 = cy + radius * Math.sin(startRad);
-    const x2 = cx2 + radius * Math.cos(endRad);
-    const y2 = cy + radius * Math.sin(endRad);
-    const gaugeEl = this.container.createDiv({ cls: "mesa-context-meter-gauge" });
-    const svg = gaugeEl.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("width", String(size));
-    svg.setAttribute("height", String(size));
-    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-    const pathData = `M ${x1} ${y1} A ${radius} ${radius} 0 1 1 ${x2} ${y2}`;
-    const backgroundPath = gaugeEl.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path");
-    backgroundPath.classList.add("mesa-meter-bg");
-    backgroundPath.setAttribute("d", pathData);
-    backgroundPath.setAttribute("fill", "none");
-    backgroundPath.setAttribute("stroke-width", String(strokeWidth));
-    backgroundPath.setAttribute("stroke-linecap", "round");
-    const fillPath = gaugeEl.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "path");
-    fillPath.classList.add("mesa-meter-fill");
-    fillPath.setAttribute("d", pathData);
-    fillPath.setAttribute("fill", "none");
-    fillPath.setAttribute("stroke-width", String(strokeWidth));
-    fillPath.setAttribute("stroke-linecap", "round");
-    fillPath.setAttribute("stroke-dasharray", String(this.circumference));
-    fillPath.setAttribute("stroke-dashoffset", String(this.circumference));
-    svg.appendChild(backgroundPath);
-    svg.appendChild(fillPath);
-    gaugeEl.appendChild(svg);
-    this.fillPath = fillPath;
-    this.percentEl = this.container.createSpan({ cls: "mesa-context-meter-percent" });
-  }
-  update(usage) {
-    if (!usage || usage.contextTokens <= 0) {
-      this.container.addClass("mesa-hidden");
-      return;
-    }
-    this.container.removeClass("mesa-hidden");
-    const fillLength = usage.percentage / 100 * this.circumference;
-    if (this.fillPath) {
-      this.fillPath.setAttribute("stroke-dashoffset", String(this.circumference - fillLength));
-    }
-    if (this.percentEl) {
-      this.percentEl.setText(`${usage.percentage}%`);
-    }
-    if (usage.percentage > 80) {
-      this.container.addClass("warning");
-    } else {
-      this.container.removeClass("warning");
-    }
-    let tooltip = t10("ui.contextUsageTooltip", {
-      percentage: usage.percentage,
-      used: this.formatTokens(usage.contextTokens),
-      total: this.formatTokens(usage.contextWindow)
-    });
-    if (usage.percentage > 80) {
-      tooltip += `. ${t10("ui.contextUsageWarning")}`;
-    }
-    this.container.setAttribute("data-tooltip", tooltip);
-  }
-  formatTokens(tokens) {
-    if (tokens >= 1e3) {
-      return `${Math.round(tokens / 1e3)}k`;
-    }
-    return String(tokens);
-  }
-};
 function createInputToolbar(parentEl, callbacks, sendStopCallbacks) {
   parentEl.addClass("mesa-input-toolbar");
   const leftZone = parentEl.createDiv({ cls: "mesa-composer-bar-left" });
   const rightZone = parentEl.createDiv({ cls: "mesa-composer-bar-right" });
-  const hiddenHost = parentEl.createDiv({ cls: "mesa-composer-hidden-host" });
   const modePill = new ModePill(leftZone, callbacks);
-  const mcpServerSelector = new McpServerSelector(hiddenHost);
-  const modelSelector = new ModelSelector(leftZone, callbacks, { mcpServerSelector });
-  const contextUsageMeter = new ContextUsageMeter(rightZone);
-  const externalContextSelector = new ExternalContextSelector(rightZone, callbacks);
+  const modelSelector = new ModelSelector(leftZone, callbacks);
   const sendStopButton = sendStopCallbacks ? new SendStopButton(rightZone, sendStopCallbacks) : null;
   return {
     modelSelector,
-    modeSelector: null,
     modePill,
-    thinkingBudgetSelector: null,
-    serviceTierToggle: null,
-    contextUsageMeter,
-    externalContextSelector,
-    mcpServerSelector,
     permissionToggle: modePill,
     sendStopButton
   };
 }
-
-// src/features/chat/ui/InstructionModeManager.ts
-var INSTRUCTION_MODE_PLACEHOLDER = "# Save in custom system prompt";
-var InstructionModeManager = class {
-  constructor(inputEl, callbacks) {
-    this.state = { active: false, rawInstruction: "" };
-    this.isSubmitting = false;
-    this.originalPlaceholder = "";
-    this.inputEl = inputEl;
-    this.callbacks = callbacks;
-    this.originalPlaceholder = inputEl.placeholder;
-  }
-  /**
-   * Handles keydown to detect # trigger.
-   * Returns true if the event was consumed (should prevent default).
-   */
-  handleTriggerKey(e2) {
-    if (!this.state.active && this.inputEl.value === "" && e2.key === "#") {
-      if (this.enterMode()) {
-        e2.preventDefault();
-        return true;
-      }
-    }
-    return false;
-  }
-  /** Handles input changes to track instruction text. */
-  handleInputChange() {
-    if (!this.state.active) return;
-    const text = this.inputEl.value;
-    if (text === "") {
-      this.exitMode();
-    } else {
-      this.state.rawInstruction = text;
-    }
-  }
-  /**
-   * Enters instruction mode.
-   * Only enters if the indicator can be successfully shown.
-   * Returns true if mode was entered, false otherwise.
-   */
-  enterMode() {
-    const wrapper = this.callbacks.getInputWrapper();
-    if (!wrapper) return false;
-    wrapper.addClass("mesa-input-instruction-mode");
-    this.state = { active: true, rawInstruction: "" };
-    this.inputEl.placeholder = INSTRUCTION_MODE_PLACEHOLDER;
-    return true;
-  }
-  /** Exits instruction mode, restoring original state. */
-  exitMode() {
-    const wrapper = this.callbacks.getInputWrapper();
-    if (wrapper) {
-      wrapper.removeClass("mesa-input-instruction-mode");
-    }
-    this.state = { active: false, rawInstruction: "" };
-    this.inputEl.placeholder = this.originalPlaceholder;
-  }
-  /** Handles keydown events. Returns true if handled. */
-  handleKeydown(e2) {
-    if (!this.state.active) return false;
-    if (e2.key === "Enter" && !e2.shiftKey && !e2.isComposing) {
-      if (!this.state.rawInstruction.trim()) {
-        return false;
-      }
-      e2.preventDefault();
-      void this.submit();
-      return true;
-    }
-    if (e2.key === "Escape" && !e2.isComposing) {
-      e2.preventDefault();
-      this.cancel();
-      return true;
-    }
-    return false;
-  }
-  /** Checks if instruction mode is active. */
-  isActive() {
-    return this.state.active;
-  }
-  /** Gets the current raw instruction text. */
-  getRawInstruction() {
-    return this.state.rawInstruction;
-  }
-  /** Submits the instruction for refinement. */
-  async submit() {
-    if (this.isSubmitting) return;
-    const rawInstruction = this.state.rawInstruction.trim();
-    if (!rawInstruction) return;
-    this.isSubmitting = true;
-    try {
-      await this.callbacks.onSubmit(rawInstruction);
-    } finally {
-      this.isSubmitting = false;
-    }
-  }
-  /** Cancels instruction mode and clears input. */
-  cancel() {
-    var _a3, _b3;
-    this.inputEl.value = "";
-    this.exitMode();
-    (_b3 = (_a3 = this.callbacks).resetInputHeight) == null ? void 0 : _b3.call(_a3);
-  }
-  /** Clears the input and resets state (called after successful submission). */
-  clear() {
-    var _a3, _b3;
-    this.inputEl.value = "";
-    this.exitMode();
-    (_b3 = (_a3 = this.callbacks).resetInputHeight) == null ? void 0 : _b3.call(_a3);
-  }
-  /** Cleans up event listeners. */
-  destroy() {
-    const wrapper = this.callbacks.getInputWrapper();
-    if (wrapper) {
-      wrapper.removeClass("mesa-input-instruction-mode");
-    }
-    this.inputEl.placeholder = this.originalPlaceholder;
-  }
-};
-
-// src/features/chat/ui/StatusPanel.ts
-var import_obsidian25 = require("obsidian");
-var MAX_BASH_OUTPUTS = 50;
-var StatusPanel = class {
-  constructor() {
-    this.containerEl = null;
-    this.panelEl = null;
-    // Bash output section
-    this.bashOutputContainerEl = null;
-    this.bashHeaderEl = null;
-    this.bashContentEl = null;
-    this.isBashExpanded = true;
-    this.currentBashOutputs = /* @__PURE__ */ new Map();
-    this.bashEntryExpanded = /* @__PURE__ */ new Map();
-    // Todo section
-    this.todoContainerEl = null;
-    this.todoHeaderEl = null;
-    this.todoContentEl = null;
-    this.isTodoExpanded = false;
-    this.currentTodos = null;
-    // Event handler references for cleanup
-    this.todoClickHandler = null;
-    this.todoKeydownHandler = null;
-    this.bashClickHandler = null;
-    this.bashKeydownHandler = null;
-  }
-  /**
-   * Mount the panel into the messages container.
-   * Appends to the end of the messages area.
-   */
-  mount(containerEl) {
-    this.containerEl = containerEl;
-    this.createPanel();
-  }
-  /**
-   * Remount the panel to restore state after conversation changes.
-   * Re-creates the panel structure and re-renders current state.
-   */
-  remount() {
-    if (!this.containerEl) {
-      return;
-    }
-    if (this.todoHeaderEl) {
-      if (this.todoClickHandler) {
-        this.todoHeaderEl.removeEventListener("click", this.todoClickHandler);
-      }
-      if (this.todoKeydownHandler) {
-        this.todoHeaderEl.removeEventListener("keydown", this.todoKeydownHandler);
-      }
-    }
-    this.todoClickHandler = null;
-    this.todoKeydownHandler = null;
-    if (this.bashHeaderEl) {
-      if (this.bashClickHandler) {
-        this.bashHeaderEl.removeEventListener("click", this.bashClickHandler);
-      }
-      if (this.bashKeydownHandler) {
-        this.bashHeaderEl.removeEventListener("keydown", this.bashKeydownHandler);
-      }
-    }
-    this.bashClickHandler = null;
-    this.bashKeydownHandler = null;
-    if (this.panelEl) {
-      this.panelEl.remove();
-    }
-    this.panelEl = null;
-    this.bashOutputContainerEl = null;
-    this.bashHeaderEl = null;
-    this.bashContentEl = null;
-    this.todoContainerEl = null;
-    this.todoHeaderEl = null;
-    this.todoContentEl = null;
-    this.createPanel();
-    this.renderBashOutputs();
-    if (this.currentTodos && this.currentTodos.length > 0) {
-      this.updateTodos(this.currentTodos);
-    }
-  }
-  /**
-   * Create the panel structure.
-   */
-  createPanel() {
-    var _a3;
-    if (!this.containerEl) {
-      return;
-    }
-    const ownerDocument = (_a3 = this.containerEl.ownerDocument) != null ? _a3 : window.document;
-    this.panelEl = ownerDocument.createElement("div");
-    this.panelEl.className = "mesa-status-panel";
-    this.bashOutputContainerEl = ownerDocument.createElement("div");
-    this.bashOutputContainerEl.className = "mesa-status-panel-bash mesa-hidden";
-    this.bashHeaderEl = ownerDocument.createElement("div");
-    this.bashHeaderEl.className = "mesa-tool-header mesa-status-panel-bash-header";
-    this.bashHeaderEl.setAttribute("tabindex", "0");
-    this.bashHeaderEl.setAttribute("role", "button");
-    this.bashClickHandler = () => this.toggleBashSection();
-    this.bashKeydownHandler = (e2) => {
-      if (e2.key === "Enter" || e2.key === " ") {
-        e2.preventDefault();
-        this.toggleBashSection();
-      }
-    };
-    this.bashHeaderEl.addEventListener("click", this.bashClickHandler);
-    this.bashHeaderEl.addEventListener("keydown", this.bashKeydownHandler);
-    this.bashContentEl = ownerDocument.createElement("div");
-    this.bashContentEl.className = "mesa-status-panel-bash-content";
-    this.bashOutputContainerEl.appendChild(this.bashHeaderEl);
-    this.bashOutputContainerEl.appendChild(this.bashContentEl);
-    this.panelEl.appendChild(this.bashOutputContainerEl);
-    this.todoContainerEl = ownerDocument.createElement("div");
-    this.todoContainerEl.className = "mesa-status-panel-todos mesa-hidden";
-    this.panelEl.appendChild(this.todoContainerEl);
-    this.todoHeaderEl = ownerDocument.createElement("div");
-    this.todoHeaderEl.className = "mesa-status-panel-header";
-    this.todoHeaderEl.setAttribute("tabindex", "0");
-    this.todoHeaderEl.setAttribute("role", "button");
-    this.todoClickHandler = () => this.toggleTodos();
-    this.todoKeydownHandler = (e2) => {
-      if (e2.key === "Enter" || e2.key === " ") {
-        e2.preventDefault();
-        this.toggleTodos();
-      }
-    };
-    this.todoHeaderEl.addEventListener("click", this.todoClickHandler);
-    this.todoHeaderEl.addEventListener("keydown", this.todoKeydownHandler);
-    this.todoContainerEl.appendChild(this.todoHeaderEl);
-    this.todoContentEl = ownerDocument.createElement("div");
-    this.todoContentEl.className = "mesa-status-panel-content mesa-todo-list-container mesa-hidden";
-    this.todoContainerEl.appendChild(this.todoContentEl);
-    this.containerEl.appendChild(this.panelEl);
-  }
-  /**
-   * Update the panel with new todo items.
-   * Called by ChatState.onTodosChanged callback when TodoWrite tool is used.
-   * Passing null or empty array hides the panel.
-   */
-  updateTodos(todos) {
-    if (!this.todoContainerEl || !this.todoHeaderEl || !this.todoContentEl) {
-      return;
-    }
-    this.currentTodos = todos;
-    if (!todos || todos.length === 0) {
-      this.todoContainerEl.addClass("mesa-hidden");
-      this.todoHeaderEl.empty();
-      this.todoContentEl.empty();
-      return;
-    }
-    this.todoContainerEl.removeClass("mesa-hidden");
-    const completedCount = todos.filter((t11) => t11.status === "completed").length;
-    const totalCount = todos.length;
-    const currentTask = todos.find((t11) => t11.status === "in_progress");
-    this.renderTodoHeader(completedCount, totalCount, currentTask);
-    this.renderTodoContent(todos);
-    this.updateTodoAriaLabel(completedCount, totalCount);
-    this.scrollToBottom();
-  }
-  /**
-   * Render the todo collapsed header.
-   */
-  renderTodoHeader(completedCount, totalCount, currentTask) {
-    var _a3;
-    if (!this.todoHeaderEl) return;
-    this.todoHeaderEl.empty();
-    const ownerDocument = (_a3 = this.todoHeaderEl.ownerDocument) != null ? _a3 : window.document;
-    const icon = ownerDocument.createElement("span");
-    icon.className = "mesa-status-panel-icon";
-    (0, import_obsidian25.setIcon)(icon, getToolIcon(TOOL_TODO_WRITE));
-    this.todoHeaderEl.appendChild(icon);
-    const label = ownerDocument.createElement("span");
-    label.className = "mesa-status-panel-label";
-    label.textContent = `Tasks (${completedCount}/${totalCount})`;
-    this.todoHeaderEl.appendChild(label);
-    if (!this.isTodoExpanded) {
-      if (completedCount === totalCount && totalCount > 0) {
-        const status = ownerDocument.createElement("span");
-        status.className = "mesa-status-panel-status status-completed";
-        (0, import_obsidian25.setIcon)(status, "check");
-        this.todoHeaderEl.appendChild(status);
-      }
-      if (currentTask) {
-        const current = ownerDocument.createElement("span");
-        current.className = "mesa-status-panel-current";
-        current.textContent = currentTask.activeForm;
-        this.todoHeaderEl.appendChild(current);
-      }
-    }
-  }
-  /**
-   * Render the expanded todo content.
-   */
-  renderTodoContent(todos) {
-    if (!this.todoContentEl) return;
-    renderTodoItems(this.todoContentEl, todos);
-  }
-  /**
-   * Toggle todo expanded/collapsed state.
-   */
-  toggleTodos() {
-    this.isTodoExpanded = !this.isTodoExpanded;
-    this.updateTodoDisplay();
-  }
-  /**
-   * Update todo display based on expanded state.
-   */
-  updateTodoDisplay() {
-    if (!this.todoContentEl || !this.todoHeaderEl) return;
-    this.todoContentEl.toggleClass("mesa-hidden", !this.isTodoExpanded);
-    if (this.currentTodos && this.currentTodos.length > 0) {
-      const completedCount = this.currentTodos.filter((t11) => t11.status === "completed").length;
-      const totalCount = this.currentTodos.length;
-      const currentTask = this.currentTodos.find((t11) => t11.status === "in_progress");
-      this.renderTodoHeader(completedCount, totalCount, currentTask);
-      this.updateTodoAriaLabel(completedCount, totalCount);
-    }
-    this.scrollToBottom();
-  }
-  /**
-   * Update todo ARIA label.
-   */
-  updateTodoAriaLabel(completedCount, totalCount) {
-    if (!this.todoHeaderEl) return;
-    const action = this.isTodoExpanded ? "Collapse" : "Expand";
-    this.todoHeaderEl.setAttribute(
-      "aria-label",
-      `${action} task list - ${completedCount} of ${totalCount} completed`
-    );
-    this.todoHeaderEl.setAttribute("aria-expanded", String(this.isTodoExpanded));
-  }
-  /**
-   * Scroll messages container to bottom.
-   */
-  scrollToBottom() {
-    if (this.containerEl) {
-      this.containerEl.scrollTop = this.containerEl.scrollHeight;
-    }
-  }
-  // ============================================
-  // Bash Output Methods
-  // ============================================
-  truncateDescription(description, maxLength = 50) {
-    if (description.length <= maxLength) return description;
-    return description.substring(0, maxLength) + "...";
-  }
-  addBashOutput(info) {
-    this.currentBashOutputs.set(info.id, info);
-    while (this.currentBashOutputs.size > MAX_BASH_OUTPUTS) {
-      const oldest = this.currentBashOutputs.keys().next().value;
-      if (!oldest) break;
-      this.currentBashOutputs.delete(oldest);
-      this.bashEntryExpanded.delete(oldest);
-    }
-    this.renderBashOutputs();
-  }
-  updateBashOutput(id, updates) {
-    const existing = this.currentBashOutputs.get(id);
-    if (!existing) return;
-    this.currentBashOutputs.set(id, { ...existing, ...updates });
-    this.renderBashOutputs();
-  }
-  clearBashOutputs() {
-    this.currentBashOutputs.clear();
-    this.bashEntryExpanded.clear();
-    this.renderBashOutputs();
-  }
-  renderBashOutputs(options = {}) {
-    var _a3, _b3;
-    if (!this.bashOutputContainerEl || !this.bashHeaderEl || !this.bashContentEl) return;
-    const scroll = (_a3 = options.scroll) != null ? _a3 : true;
-    if (this.currentBashOutputs.size === 0) {
-      this.bashOutputContainerEl.addClass("mesa-hidden");
-      return;
-    }
-    this.bashOutputContainerEl.removeClass("mesa-hidden");
-    this.bashHeaderEl.empty();
-    this.bashContentEl.empty();
-    const ownerDocument = (_b3 = this.bashHeaderEl.ownerDocument) != null ? _b3 : window.document;
-    const headerIconEl = ownerDocument.createElement("span");
-    headerIconEl.className = "mesa-tool-icon";
-    headerIconEl.setAttribute("aria-hidden", "true");
-    (0, import_obsidian25.setIcon)(headerIconEl, "terminal");
-    this.bashHeaderEl.appendChild(headerIconEl);
-    const latest = Array.from(this.currentBashOutputs.values()).at(-1);
-    const headerLabelEl = ownerDocument.createElement("span");
-    headerLabelEl.className = "mesa-tool-label";
-    if (this.isBashExpanded) {
-      headerLabelEl.textContent = t10("chat.bangBash.commandPanel");
-    } else {
-      headerLabelEl.textContent = latest ? this.truncateDescription(latest.command, 60) : t10("chat.bangBash.commandPanel");
-    }
-    this.bashHeaderEl.appendChild(headerLabelEl);
-    const previewEl = ownerDocument.createElement("span");
-    previewEl.className = "mesa-tool-current";
-    previewEl.classList.toggle("mesa-hidden", !this.isBashExpanded);
-    this.bashHeaderEl.appendChild(previewEl);
-    const summaryStatusEl = ownerDocument.createElement("span");
-    summaryStatusEl.className = "mesa-tool-status";
-    if (!this.isBashExpanded && latest) {
-      summaryStatusEl.classList.add(`status-${latest.status}`);
-      summaryStatusEl.setAttribute("aria-label", t10("chat.bangBash.statusLabel", { status: latest.status }));
-      if (latest.status === "completed") (0, import_obsidian25.setIcon)(summaryStatusEl, "check");
-      if (latest.status === "error") (0, import_obsidian25.setIcon)(summaryStatusEl, "x");
-    } else {
-      summaryStatusEl.classList.add("mesa-hidden");
-    }
-    this.bashHeaderEl.appendChild(summaryStatusEl);
-    this.bashHeaderEl.setAttribute("aria-expanded", String(this.isBashExpanded));
-    const actionsEl = ownerDocument.createElement("span");
-    actionsEl.className = "mesa-status-panel-bash-actions";
-    this.appendActionButton(actionsEl, "copy", t10("chat.bangBash.copyAriaLabel"), "copy", () => {
-      void this.copyLatestBashOutput();
-    });
-    this.appendActionButton(actionsEl, "clear", t10("chat.bangBash.clearAriaLabel"), "trash", () => {
-      this.clearBashOutputs();
-    });
-    this.bashHeaderEl.appendChild(actionsEl);
-    this.bashContentEl.toggleClass("mesa-hidden", !this.isBashExpanded);
-    if (!this.isBashExpanded) {
-      return;
-    }
-    for (const info of this.currentBashOutputs.values()) {
-      this.bashContentEl.appendChild(this.renderBashEntry(info, ownerDocument));
-    }
-    if (scroll) {
-      this.bashContentEl.scrollTop = this.bashContentEl.scrollHeight;
-      this.scrollToBottom();
-    }
-  }
-  renderBashEntry(info, ownerDocument) {
-    var _a3;
-    const entryEl = ownerDocument.createElement("div");
-    entryEl.className = "mesa-tool-call mesa-status-panel-bash-entry";
-    const entryHeaderEl = ownerDocument.createElement("div");
-    entryHeaderEl.className = "mesa-tool-header";
-    entryHeaderEl.setAttribute("tabindex", "0");
-    entryHeaderEl.setAttribute("role", "button");
-    const entryIconEl = ownerDocument.createElement("span");
-    entryIconEl.className = "mesa-tool-icon";
-    entryIconEl.setAttribute("aria-hidden", "true");
-    (0, import_obsidian25.setIcon)(entryIconEl, "dollar-sign");
-    entryHeaderEl.appendChild(entryIconEl);
-    const entryLabelEl = ownerDocument.createElement("span");
-    entryLabelEl.className = "mesa-tool-label";
-    entryLabelEl.textContent = t10("chat.bangBash.commandLabel", { command: this.truncateDescription(info.command, 60) });
-    entryHeaderEl.appendChild(entryLabelEl);
-    const entryStatusEl = ownerDocument.createElement("span");
-    entryStatusEl.className = "mesa-tool-status";
-    entryStatusEl.classList.add(`status-${info.status}`);
-    entryStatusEl.setAttribute("aria-label", t10("chat.bangBash.statusLabel", { status: info.status }));
-    if (info.status === "completed") (0, import_obsidian25.setIcon)(entryStatusEl, "check");
-    if (info.status === "error") (0, import_obsidian25.setIcon)(entryStatusEl, "x");
-    entryHeaderEl.appendChild(entryStatusEl);
-    entryEl.appendChild(entryHeaderEl);
-    const contentEl = ownerDocument.createElement("div");
-    contentEl.className = "mesa-tool-content";
-    const isEntryExpanded = (_a3 = this.bashEntryExpanded.get(info.id)) != null ? _a3 : true;
-    contentEl.classList.toggle("mesa-hidden", !isEntryExpanded);
-    entryHeaderEl.setAttribute("aria-expanded", String(isEntryExpanded));
-    entryHeaderEl.setAttribute("aria-label", isEntryExpanded ? t10("chat.bangBash.collapseOutput") : t10("chat.bangBash.expandOutput"));
-    entryHeaderEl.addEventListener("click", () => {
-      this.bashEntryExpanded.set(info.id, !isEntryExpanded);
-      this.renderBashOutputs({ scroll: false });
-    });
-    entryHeaderEl.addEventListener("keydown", (e2) => {
-      if (e2.key === "Enter" || e2.key === " ") {
-        e2.preventDefault();
-        this.bashEntryExpanded.set(info.id, !isEntryExpanded);
-        this.renderBashOutputs({ scroll: false });
-      }
-    });
-    const rowEl = ownerDocument.createElement("div");
-    rowEl.className = "mesa-tool-result-row";
-    const textEl = ownerDocument.createElement("span");
-    textEl.className = "mesa-tool-result-text";
-    if (info.status === "running" && !info.output) {
-      textEl.textContent = t10("chat.bangBash.running");
-    } else if (info.output) {
-      textEl.textContent = info.output;
-    }
-    rowEl.appendChild(textEl);
-    contentEl.appendChild(rowEl);
-    entryEl.appendChild(contentEl);
-    return entryEl;
-  }
-  async copyLatestBashOutput() {
-    var _a3;
-    const latest = Array.from(this.currentBashOutputs.values()).at(-1);
-    if (!latest) return;
-    const output = ((_a3 = latest.output) == null ? void 0 : _a3.trim()) || (latest.status === "running" ? t10("chat.bangBash.running") : "");
-    const text = output ? `$ ${latest.command}
-${output}` : `$ ${latest.command}`;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (e2) {
-      new import_obsidian25.Notice(t10("chat.bangBash.copyFailed"));
-    }
-  }
-  appendActionButton(parent, name, ariaLabel, icon, action) {
-    var _a3;
-    const el2 = ((_a3 = parent.ownerDocument) != null ? _a3 : window.document).createElement("span");
-    el2.className = `mesa-status-panel-bash-action mesa-status-panel-bash-action-${name}`;
-    el2.setAttribute("role", "button");
-    el2.setAttribute("tabindex", "0");
-    el2.setAttribute("aria-label", ariaLabel);
-    (0, import_obsidian25.setIcon)(el2, icon);
-    el2.addEventListener("click", (e2) => {
-      e2.stopPropagation();
-      action();
-    });
-    el2.addEventListener("keydown", (e2) => {
-      if (e2.key === "Enter" || e2.key === " ") {
-        e2.preventDefault();
-        e2.stopPropagation();
-        action();
-      }
-    });
-    parent.appendChild(el2);
-  }
-  toggleBashSection() {
-    this.isBashExpanded = !this.isBashExpanded;
-    this.renderBashOutputs({ scroll: false });
-  }
-  // ============================================
-  // Cleanup
-  // ============================================
-  /**
-   * Destroy the panel.
-   */
-  destroy() {
-    if (this.todoHeaderEl) {
-      if (this.todoClickHandler) {
-        this.todoHeaderEl.removeEventListener("click", this.todoClickHandler);
-      }
-      if (this.todoKeydownHandler) {
-        this.todoHeaderEl.removeEventListener("keydown", this.todoKeydownHandler);
-      }
-    }
-    this.todoClickHandler = null;
-    this.todoKeydownHandler = null;
-    if (this.bashHeaderEl) {
-      if (this.bashClickHandler) {
-        this.bashHeaderEl.removeEventListener("click", this.bashClickHandler);
-      }
-      if (this.bashKeydownHandler) {
-        this.bashHeaderEl.removeEventListener("keydown", this.bashKeydownHandler);
-      }
-    }
-    this.bashClickHandler = null;
-    this.bashKeydownHandler = null;
-    this.currentBashOutputs.clear();
-    if (this.panelEl) {
-      this.panelEl.remove();
-      this.panelEl = null;
-    }
-    this.bashOutputContainerEl = null;
-    this.bashHeaderEl = null;
-    this.bashContentEl = null;
-    this.todoContainerEl = null;
-    this.todoHeaderEl = null;
-    this.todoContentEl = null;
-    this.containerEl = null;
-    this.currentTodos = null;
-  }
-};
 
 // src/features/chat/ui/textareaResize.ts
 var TEXTAREA_BASE_MIN_HEIGHT = 60;
@@ -56674,7 +54679,7 @@ function isEnterWithoutShiftOrComposition(e2) {
   return true;
 }
 function hasPlatformSendModifier(e2) {
-  if (import_obsidian26.Platform.isMacOS) {
+  if (import_obsidian23.Platform.isMacOS) {
     return e2.metaKey === true && !e2.ctrlKey && !e2.altKey;
   }
   return e2.ctrlKey === true && !e2.metaKey && !e2.altKey;
@@ -56722,9 +54727,6 @@ function getRegistryProviderCatalogInfo(providerId) {
     getEntries: () => catalog.listDropdownEntries({ includeBuiltIns: false })
   };
 }
-function getProviderMcpManager(providerId) {
-  return ProviderWorkspaceRegistry.getMcpServerManager(providerId);
-}
 function syncSlashCommandDropdownForProvider(session, plugin, getProviderCatalogConfig, conversation) {
   var _a3, _b3;
   const dropdown = session.ui.slashCommandDropdown;
@@ -56752,49 +54754,30 @@ async function updateSessionProviderSettings(session, plugin, update) {
   return snapshot;
 }
 function refreshSessionProviderUI(session, plugin) {
-  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i;
-  const capabilities = getSessionCapabilities(session, plugin);
-  const permissionMode = getSessionPermissionMode(session, plugin);
+  var _a3, _b3, _c2, _d, _e2;
   (_a3 = session.ui.modelSelector) == null ? void 0 : _a3.updateDisplay();
   (_b3 = session.ui.modelSelector) == null ? void 0 : _b3.renderOptions();
-  (_c2 = session.ui.modeSelector) == null ? void 0 : _c2.updateDisplay();
-  (_d = session.ui.modeSelector) == null ? void 0 : _d.renderOptions();
-  (_e2 = session.ui.modePill) == null ? void 0 : _e2.updateDisplay();
-  (_f2 = session.ui.modePill) == null ? void 0 : _f2.renderOptions();
-  (_g = session.ui.thinkingBudgetSelector) == null ? void 0 : _g.updateDisplay();
-  (_h2 = session.ui.permissionToggle) == null ? void 0 : _h2.updateDisplay();
-  (_i = session.ui.serviceTierToggle) == null ? void 0 : _i.updateDisplay();
-  session.dom.inputWrapper.toggleClass(
-    "mesa-input-plan-mode",
-    permissionMode === "plan" && capabilities.supportsPlanMode
-  );
+  (_c2 = session.ui.modePill) == null ? void 0 : _c2.updateDisplay();
+  (_d = session.ui.modePill) == null ? void 0 : _d.renderOptions();
+  (_e2 = session.ui.permissionToggle) == null ? void 0 : _e2.updateDisplay();
 }
 function applyProviderUIGating(session, plugin) {
-  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i;
+  var _a3, _b3, _c2, _d, _e2, _f2;
   const capabilities = getSessionCapabilities(session, plugin);
   const uiConfig = getSessionChatUIConfig(session, plugin);
-  const mcpManager = capabilities.supportsMcpTools ? getProviderMcpManager(capabilities.providerId) : null;
   const hasPermissionToggle = Boolean((_a3 = uiConfig.getPermissionModeToggle) == null ? void 0 : _a3.call(uiConfig));
-  if (!capabilities.supportsMcpTools) {
-    (_b3 = session.ui.mcpServerSelector) == null ? void 0 : _b3.clearEnabled();
-  }
-  (_c2 = session.ui.mcpServerSelector) == null ? void 0 : _c2.setVisible(capabilities.supportsMcpTools);
-  (_d = session.ui.permissionToggle) == null ? void 0 : _d.setVisible(hasPermissionToggle);
-  (_e2 = session.ui.modePill) == null ? void 0 : _e2.setVisible(hasPermissionToggle);
-  (_f2 = session.ui.fileContextManager) == null ? void 0 : _f2.setMcpManager(mcpManager);
-  (_g = session.ui.fileContextManager) == null ? void 0 : _g.setAgentService(
+  (_b3 = session.ui.permissionToggle) == null ? void 0 : _b3.setVisible(hasPermissionToggle);
+  (_c2 = session.ui.modePill) == null ? void 0 : _c2.setVisible(hasPermissionToggle);
+  (_d = session.ui.fileContextManager) == null ? void 0 : _d.setMcpManager(null);
+  (_e2 = session.ui.fileContextManager) == null ? void 0 : _e2.setAgentService(
     ProviderWorkspaceRegistry.getAgentMentionProvider(capabilities.providerId)
   );
-  (_h2 = session.ui.imageContextManager) == null ? void 0 : _h2.setEnabled(capabilities.supportsImageAttachments);
-  (_i = session.ui.contextUsageMeter) == null ? void 0 : _i.update(session.state.usage);
+  (_f2 = session.ui.imageContextManager) == null ? void 0 : _f2.setEnabled(capabilities.supportsImageAttachments);
 }
-function syncSessionProviderServices(session, plugin) {
-  var _a3, _b3, _c2, _d;
-  (_a3 = session.services.instructionRefineService) == null ? void 0 : _a3.cancel();
-  (_b3 = session.services.instructionRefineService) == null ? void 0 : _b3.resetConversation();
-  session.services.instructionRefineService = ProviderRegistry.createInstructionRefineService(plugin, session.providerId);
-  (_d = (_c2 = session.services.subagentManager).setTaskResultInterpreter) == null ? void 0 : _d.call(
-    _c2,
+function syncSessionProviderServices(session, _plugin) {
+  var _a3, _b3;
+  (_b3 = (_a3 = session.services.subagentManager).setTaskResultInterpreter) == null ? void 0 : _b3.call(
+    _a3,
     ProviderRegistry.getTaskResultInterpreter(session.providerId)
   );
 }
@@ -56880,26 +54863,16 @@ function createChatSession(options) {
       navigationController: null
     },
     services: {
-      subagentManager,
-      instructionRefineService: null
+      subagentManager
     },
     ui: {
       fileContextManager: null,
       imageContextManager: null,
       modelSelector: null,
-      modeSelector: null,
       modePill: null,
-      thinkingBudgetSelector: null,
-      externalContextSelector: null,
-      mcpServerSelector: null,
       permissionToggle: null,
-      serviceTierToggle: null,
       sendStopButton: null,
-      slashCommandDropdown: null,
-      instructionModeManager: null,
-      bangBashModeManager: null,
-      contextUsageMeter: null,
-      statusPanel: null
+      slashCommandDropdown: null
     },
     dom,
     renderer: null
@@ -56910,7 +54883,6 @@ function buildSessionDOM(contentEl) {
   const messagesWrapperEl = contentEl.createDiv({ cls: "mesa-messages-wrapper" });
   const messagesEl = messagesWrapperEl.createDiv({ cls: "mesa-messages" });
   const welcomeEl = messagesEl.createDiv({ cls: "mesa-welcome" });
-  const statusPanelContainerEl = contentEl.createDiv({ cls: "mesa-status-panel-container" });
   const inputComposerEl = contentEl.createDiv({ cls: "mesa-input-composer" });
   const inputContainerEl = inputComposerEl.createDiv({ cls: "mesa-input-container" });
   const queueIndicatorEl = inputContainerEl.createDiv({ cls: "mesa-input-queue-row" });
@@ -56928,7 +54900,6 @@ function buildSessionDOM(contentEl) {
     contentEl,
     messagesEl,
     welcomeEl,
-    statusPanelContainerEl,
     inputComposerEl,
     inputContainerEl,
     queueIndicatorEl,
@@ -57005,15 +54976,10 @@ function initializeContextManagers(session, plugin) {
         (_c2 = session.controllers.canvasSelectionController) == null ? void 0 : _c2.updateContextRowVisibility();
         autoResizeTextarea(dom.inputEl);
         (_d = session.renderer) == null ? void 0 : _d.scrollToBottomIfNeeded();
-      },
-      getExternalContexts: () => {
-        var _a3;
-        return ((_a3 = session.ui.externalContextSelector) == null ? void 0 : _a3.getExternalContexts()) || [];
       }
     },
     dom.inputContainerEl
   );
-  session.ui.fileContextManager.setMcpManager(getProviderMcpManager(getSessionProviderId(session, plugin)));
   session.ui.imageContextManager = new ImageContextManager(
     dom.inputContainerEl,
     dom.inputEl,
@@ -57050,53 +55016,7 @@ function initializeSlashCommands(session, getHiddenCommands, catalogInfo) {
     }
   );
 }
-function initializeInstructionAndTodo(session, plugin) {
-  const { dom } = session;
-  syncSessionProviderServices(session, plugin);
-  session.ui.instructionModeManager = new InstructionModeManager(
-    dom.inputEl,
-    {
-      onSubmit: async (rawInstruction) => {
-        var _a3;
-        await ((_a3 = session.controllers.inputController) == null ? void 0 : _a3.handleInstructionSubmit(rawInstruction));
-      },
-      getInputWrapper: () => dom.inputWrapper
-    }
-  );
-  if (isBangBashEnabled(plugin.settings)) {
-    const vaultPath = getVaultPath(plugin.app);
-    if (vaultPath) {
-      const enhancedPath = getEnhancedPath();
-      const bashService = new BangBashService(vaultPath, enhancedPath);
-      session.ui.bangBashModeManager = new BangBashModeManager(
-        dom.inputEl,
-        {
-          onSubmit: async (command) => {
-            const statusPanel = session.ui.statusPanel;
-            if (!statusPanel) return;
-            const id = `bash-${Date.now()}`;
-            statusPanel.addBashOutput({ id, command, status: "running", output: "" });
-            const result = await bashService.execute(command);
-            const output = [result.stdout, result.stderr, result.error].filter(Boolean).join("\n").trim();
-            const status = result.exitCode === 0 ? "completed" : "error";
-            statusPanel.updateBashOutput(id, { status, output, exitCode: result.exitCode });
-          },
-          getInputWrapper: () => dom.inputWrapper
-        }
-      );
-    }
-  }
-  session.ui.statusPanel = new StatusPanel();
-  session.ui.statusPanel.mount(dom.statusPanelContainerEl);
-}
-function isBangBashEnabled(settings) {
-  return ProviderRegistry.getEnabledProviderIds(settings).some((providerId) => {
-    var _a3, _b3, _c2;
-    return (_c2 = (_b3 = (_a3 = ProviderRegistry.getChatUIConfig(providerId)).isBangBashEnabled) == null ? void 0 : _b3.call(_a3, settings)) != null ? _c2 : false;
-  });
-}
 function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onProviderChanged) {
-  var _a3;
   const { dom } = session;
   const inputToolbar = dom.inputWrapper.createDiv({ cls: "mesa-input-toolbar" });
   const blankSessionUIConfigProxy = () => {
@@ -57114,11 +55034,10 @@ function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onPro
       }
       return getSessionChatUIConfig(session, plugin);
     },
-    getCapabilities: () => getSessionCapabilities(session, plugin),
     getSettings: () => getSessionSettingsSnapshot(session, plugin),
     getEnvironmentVariables: () => plugin.getActiveEnvironmentVariables(),
     onModelChange: async (model) => {
-      var _a4, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2, _m;
+      var _a3, _b3, _c2, _d, _e2, _f2, _g;
       if (session.lifecycleState === "blank") {
         const previousProvider = session.providerId;
         session.draftModel = model;
@@ -57143,21 +55062,17 @@ function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onPro
         if (didProviderChange) {
           await (onProviderChanged == null ? void 0 : onProviderChanged(newProvider));
         }
-        await ((_a4 = uiConfig2.prepareModelMetadata) == null ? void 0 : _a4.call(uiConfig2, model, plugin.settings, { plugin }));
-        (_b3 = session.ui.thinkingBudgetSelector) == null ? void 0 : _b3.updateDisplay();
-        (_c2 = session.ui.serviceTierToggle) == null ? void 0 : _c2.updateDisplay();
-        (_d = session.ui.modelSelector) == null ? void 0 : _d.updateDisplay();
-        (_e2 = session.ui.modeSelector) == null ? void 0 : _e2.updateDisplay();
-        (_f2 = session.ui.modelSelector) == null ? void 0 : _f2.renderOptions();
-        (_g = session.ui.modeSelector) == null ? void 0 : _g.renderOptions();
+        await ((_a3 = uiConfig2.prepareModelMetadata) == null ? void 0 : _a3.call(uiConfig2, model, plugin.settings, { plugin }));
+        (_b3 = session.ui.modelSelector) == null ? void 0 : _b3.updateDisplay();
+        (_c2 = session.ui.modelSelector) == null ? void 0 : _c2.renderOptions();
         applyProviderUIGating(session, plugin);
         return;
       }
       const boundProvider = session.providerId;
       const modelProvider = getProviderForModel(model, plugin.settings);
       if (modelProvider !== boundProvider) {
-        new import_obsidian26.Notice(t10("notices.cannotSwitchProviderBound"));
-        (_h2 = session.ui.modelSelector) == null ? void 0 : _h2.updateDisplay();
+        new import_obsidian23.Notice(t10("notices.cannotSwitchProviderBound"));
+        (_d = session.ui.modelSelector) == null ? void 0 : _d.updateDisplay();
         return;
       }
       const uiConfig = getSessionChatUIConfig(session, plugin);
@@ -57165,11 +55080,9 @@ function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onPro
         settings.model = model;
         uiConfig.applyModelDefaults(model, settings);
       });
-      await ((_i = uiConfig.prepareModelMetadata) == null ? void 0 : _i.call(uiConfig, model, plugin.settings, { plugin }));
-      (_j = session.ui.thinkingBudgetSelector) == null ? void 0 : _j.updateDisplay();
-      (_k3 = session.ui.serviceTierToggle) == null ? void 0 : _k3.updateDisplay();
-      (_l2 = session.ui.modelSelector) == null ? void 0 : _l2.updateDisplay();
-      (_m = session.ui.modelSelector) == null ? void 0 : _m.renderOptions();
+      await ((_e2 = uiConfig.prepareModelMetadata) == null ? void 0 : _e2.call(uiConfig, model, plugin.settings, { plugin }));
+      (_f2 = session.ui.modelSelector) == null ? void 0 : _f2.updateDisplay();
+      (_g = session.ui.modelSelector) == null ? void 0 : _g.renderOptions();
       const currentUsage = session.state.usage;
       if (currentUsage) {
         const newContextWindow = uiConfig.getContextWindowSize(
@@ -57179,38 +55092,8 @@ function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onPro
         session.state.usage = recalculateUsageForModel(currentUsage, model, newContextWindow);
       }
     },
-    onModeChange: async (mode) => {
-      var _a4, _b3;
-      await updateSessionProviderSettings(session, plugin, (settings) => {
-        var _a5, _b4;
-        (_b4 = (_a5 = getSessionChatUIConfig(session, plugin)).applyModeSelection) == null ? void 0 : _b4.call(_a5, mode, settings);
-      });
-      (_a4 = session.ui.modeSelector) == null ? void 0 : _a4.updateDisplay();
-      (_b3 = session.ui.modeSelector) == null ? void 0 : _b3.renderOptions();
-    },
-    onThinkingBudgetChange: async (budget) => {
-      await updateSessionProviderSettings(session, plugin, (settings) => {
-        var _a4, _b3;
-        settings.thinkingBudget = budget;
-        (_b3 = (_a4 = getSessionChatUIConfig(session, plugin)).applyReasoningSelection) == null ? void 0 : _b3.call(_a4, settings.model, budget, settings);
-      });
-    },
-    onEffortLevelChange: async (effort) => {
-      await updateSessionProviderSettings(session, plugin, (settings) => {
-        var _a4, _b3;
-        settings.effortLevel = effort;
-        (_b3 = (_a4 = getSessionChatUIConfig(session, plugin)).applyReasoningSelection) == null ? void 0 : _b3.call(_a4, settings.model, effort, settings);
-      });
-    },
-    onServiceTierChange: async (serviceTier) => {
-      var _a4;
-      await updateSessionProviderSettings(session, plugin, (settings) => {
-        settings.serviceTier = serviceTier;
-      });
-      (_a4 = session.ui.serviceTierToggle) == null ? void 0 : _a4.updateDisplay();
-    },
     onPermissionModeChange: async (mode) => {
-      var _a4, _b3, _c2;
+      var _a3, _b3, _c2;
       await updateSessionProviderSettings(session, plugin, (settings) => {
         const uiConfig = getSessionChatUIConfig(session, plugin);
         if (uiConfig.applyPermissionMode) {
@@ -57219,58 +55102,31 @@ function initializeInputToolbar(session, plugin, getProviderCatalogConfig, onPro
           settings.permissionMode = mode;
         }
       });
-      (_a4 = session.ui.permissionToggle) == null ? void 0 : _a4.updateDisplay();
+      (_a3 = session.ui.permissionToggle) == null ? void 0 : _a3.updateDisplay();
       (_b3 = session.ui.modePill) == null ? void 0 : _b3.updateDisplay();
       (_c2 = session.ui.modePill) == null ? void 0 : _c2.renderOptions();
-      dom.inputWrapper.toggleClass(
-        "mesa-input-plan-mode",
-        mode === "plan" && getSessionCapabilities(session, plugin).supportsPlanMode
-      );
     }
   }, {
     onSend: () => {
-      var _a4;
-      void ((_a4 = session.controllers.inputController) == null ? void 0 : _a4.sendMessage());
+      var _a3;
+      void ((_a3 = session.controllers.inputController) == null ? void 0 : _a3.sendMessage());
     },
     onStop: () => {
-      var _a4;
-      (_a4 = session.controllers.inputController) == null ? void 0 : _a4.cancelStreaming();
+      var _a3;
+      (_a3 = session.controllers.inputController) == null ? void 0 : _a3.cancelStreaming();
     },
     hasContent: () => {
-      var _a4, _b3;
+      var _a3, _b3;
       const hasText = dom.inputEl.value.trim().length > 0;
-      const hasImages = (_b3 = (_a4 = session.ui.imageContextManager) == null ? void 0 : _a4.hasImages()) != null ? _b3 : false;
+      const hasImages = (_b3 = (_a3 = session.ui.imageContextManager) == null ? void 0 : _a3.hasImages()) != null ? _b3 : false;
       return hasText || hasImages;
     },
     isStreaming: () => session.state.isStreaming
   });
   session.ui.modelSelector = toolbarComponents.modelSelector;
-  session.ui.modeSelector = toolbarComponents.modeSelector;
   session.ui.modePill = toolbarComponents.modePill;
-  session.ui.thinkingBudgetSelector = toolbarComponents.thinkingBudgetSelector;
-  session.ui.contextUsageMeter = toolbarComponents.contextUsageMeter;
-  session.ui.externalContextSelector = toolbarComponents.externalContextSelector;
-  session.ui.mcpServerSelector = toolbarComponents.mcpServerSelector;
   session.ui.permissionToggle = toolbarComponents.permissionToggle;
-  session.ui.serviceTierToggle = toolbarComponents.serviceTierToggle;
   session.ui.sendStopButton = toolbarComponents.sendStopButton;
-  session.ui.modelSelector.setMcpServerSelector(session.ui.mcpServerSelector);
-  session.ui.mcpServerSelector.setMcpManager(getProviderMcpManager(getSessionProviderId(session, plugin)));
-  (_a3 = session.ui.fileContextManager) == null ? void 0 : _a3.setOnMcpMentionChange((servers) => {
-    var _a4;
-    (_a4 = session.ui.mcpServerSelector) == null ? void 0 : _a4.addMentionedServers(servers);
-  });
-  session.ui.externalContextSelector.setOnChange(() => {
-    var _a4;
-    (_a4 = session.ui.fileContextManager) == null ? void 0 : _a4.preScanExternalContexts();
-  });
-  session.ui.externalContextSelector.setPersistentPaths(
-    plugin.settings.persistentExternalContextPaths || []
-  );
-  session.ui.externalContextSelector.setOnPersistenceChange((paths) => {
-    plugin.settings.persistentExternalContextPaths = paths;
-    void plugin.saveSettings();
-  });
   refreshSessionProviderUI(session, plugin);
   applyProviderUIGating(session, plugin);
 }
@@ -57287,19 +55143,7 @@ function initializeSessionUI(session, plugin, options = {}) {
     () => getSessionHiddenCommands(session, plugin),
     catalogInfo
   );
-  initializeInstructionAndTodo(session, plugin);
   initializeInputToolbar(session, plugin, options.getProviderCatalogConfig, options.onProviderChanged);
-  state.callbacks = {
-    ...state.callbacks,
-    onUsageChanged: (usage) => {
-      var _a4;
-      (_a4 = session.ui.contextUsageMeter) == null ? void 0 : _a4.update(usage);
-    },
-    onTodosChanged: (todos) => {
-      var _a4;
-      return (_a4 = session.ui.statusPanel) == null ? void 0 : _a4.updateTodos(todos);
-    }
-  };
 }
 function initializeSessionControllers(session, plugin, component, openConversation, getProviderCatalogConfig) {
   const { dom, state, services, ui } = session;
@@ -57371,13 +55215,10 @@ function initializeSessionControllers(session, plugin, component, openConversati
       getInputEl: () => dom.inputEl,
       getFileContextManager: () => ui.fileContextManager,
       getImageContextManager: () => ui.imageContextManager,
-      getMcpServerSelector: () => ui.mcpServerSelector,
-      getExternalContextSelector: () => ui.externalContextSelector,
       clearQueuedMessage: () => {
         var _a3;
         return (_a3 = session.controllers.inputController) == null ? void 0 : _a3.clearQueuedMessage();
       },
-      getStatusPanel: () => ui.statusPanel,
       getAgentService: () => session.service,
       // Use session's service instead of plugin's
       dismissPendingInlinePrompts: () => {
@@ -57397,9 +55238,7 @@ function initializeSessionControllers(session, plugin, component, openConversati
         session.lifecycleState = conversation ? "bound_cold" : "blank";
         syncSlashCommandDropdownForProvider(session, plugin, getProviderCatalogConfig, conversation);
         if (session.service && session.service.providerId === nextProviderId && conversation) {
-          const hasMessages = conversation.messages.length > 0;
-          const externalContextPaths = hasMessages ? conversation.externalContextPaths || [] : plugin.settings.persistentExternalContextPaths || [];
-          session.service.syncConversationState(conversation, externalContextPaths);
+          session.service.syncConversationState(conversation, conversation.externalContextPaths || []);
         }
         refreshSessionProviderUI(session, plugin);
         applyProviderUIGating(session, plugin);
@@ -57445,17 +55284,8 @@ function initializeSessionControllers(session, plugin, component, openConversati
     getMessagesEl: () => dom.messagesEl,
     getFileContextManager: () => ui.fileContextManager,
     getImageContextManager: () => ui.imageContextManager,
-    getMcpServerSelector: () => ui.mcpServerSelector,
-    getExternalContextSelector: () => ui.externalContextSelector,
-    getInstructionModeManager: () => ui.instructionModeManager,
-    getInstructionRefineService: () => services.instructionRefineService,
-    getStatusPanel: () => ui.statusPanel,
     generateId: generateMessageId,
     resetInputHeight: () => {
-    },
-    getAuxiliaryModel: () => {
-      var _a3, _b3, _c2, _d;
-      return (_d = (_c2 = (_b3 = (_a3 = session.service) == null ? void 0 : _a3.getAuxiliaryModel) == null ? void 0 : _b3.call(_a3)) != null ? _c2 : session.draftModel) != null ? _d : null;
     },
     getAgentService: () => session.service,
     getSubagentManager: () => services.subagentManager,
@@ -57478,7 +55308,7 @@ function initializeSessionControllers(session, plugin, component, openConversati
         applyProviderUIGating(session, plugin);
         return true;
       } catch (error) {
-        new import_obsidian26.Notice(error instanceof Error ? error.message : t10("errors.failedInitChat"));
+        new import_obsidian23.Notice(error instanceof Error ? error.message : t10("errors.failedInitChat"));
         return false;
       }
     },
@@ -57497,23 +55327,20 @@ function initializeSessionControllers(session, plugin, component, openConversati
     getInputEl: () => dom.inputEl,
     isStreaming: () => state.isStreaming,
     shouldSkipEscapeHandling: () => {
-      var _a3, _b3, _c2, _d, _e2;
-      if ((_a3 = ui.instructionModeManager) == null ? void 0 : _a3.isActive()) return true;
-      if ((_b3 = ui.bangBashModeManager) == null ? void 0 : _b3.isActive()) return true;
-      if ((_c2 = session.controllers.inputController) == null ? void 0 : _c2.isResumeDropdownVisible()) return true;
-      if ((_d = ui.slashCommandDropdown) == null ? void 0 : _d.isVisible()) return true;
-      if ((_e2 = ui.fileContextManager) == null ? void 0 : _e2.isMentionDropdownVisible()) return true;
+      var _a3, _b3, _c2;
+      if ((_a3 = session.controllers.inputController) == null ? void 0 : _a3.isResumeDropdownVisible()) return true;
+      if ((_b3 = ui.slashCommandDropdown) == null ? void 0 : _b3.isVisible()) return true;
+      if ((_c2 = ui.fileContextManager) == null ? void 0 : _c2.isMentionDropdownVisible()) return true;
       return false;
     }
   });
   session.controllers.navigationController.initialize();
 }
 function wireSessionInputEvents(session, plugin) {
-  var _a3, _b3;
   const { dom, ui, state, controllers } = session;
   const updateSendStopButton = () => {
-    var _a4;
-    (_a4 = ui.sendStopButton) == null ? void 0 : _a4.updateState();
+    var _a3;
+    (_a3 = ui.sendStopButton) == null ? void 0 : _a3.updateState();
   };
   const prevStreamingCallback = state.callbacks.onStreamingStateChanged;
   state.callbacks = {
@@ -57523,49 +55350,23 @@ function wireSessionInputEvents(session, plugin) {
       updateSendStopButton();
     }
   };
-  let wasBangBashActive = (_b3 = (_a3 = ui.bangBashModeManager) == null ? void 0 : _a3.isActive()) != null ? _b3 : false;
-  const syncBangBashSuppression = () => {
-    var _a4, _b4, _c2, _d;
-    const isActive = (_b4 = (_a4 = ui.bangBashModeManager) == null ? void 0 : _a4.isActive()) != null ? _b4 : false;
-    if (isActive === wasBangBashActive) return;
-    wasBangBashActive = isActive;
-    (_c2 = ui.slashCommandDropdown) == null ? void 0 : _c2.setEnabled(!isActive);
-    if (isActive) {
-      (_d = ui.fileContextManager) == null ? void 0 : _d.hideMentionDropdown();
-    }
-  };
   const keydownHandler = (e2) => {
-    var _a4, _b4, _c2, _d, _e2, _f2, _g, _h2;
-    if ((_a4 = ui.bangBashModeManager) == null ? void 0 : _a4.isActive()) {
-      ui.bangBashModeManager.handleKeydown(e2);
-      syncBangBashSuppression();
-      return;
-    }
-    if (getSessionCapabilities(session, plugin).supportsInstructionMode && ((_b4 = ui.instructionModeManager) == null ? void 0 : _b4.handleTriggerKey(e2))) {
-      return;
-    }
-    if ((_c2 = ui.bangBashModeManager) == null ? void 0 : _c2.handleTriggerKey(e2)) {
-      syncBangBashSuppression();
-      return;
-    }
-    if (getSessionCapabilities(session, plugin).supportsInstructionMode && ((_d = ui.instructionModeManager) == null ? void 0 : _d.handleKeydown(e2))) {
-      return;
-    }
+    var _a3, _b3, _c2, _d;
     if (sendInputMessageFromExplicitEnterShortcut(session, e2)) {
       return;
     }
-    if ((_e2 = controllers.inputController) == null ? void 0 : _e2.handleResumeKeydown(e2)) {
+    if ((_a3 = controllers.inputController) == null ? void 0 : _a3.handleResumeKeydown(e2)) {
       return;
     }
-    if ((_f2 = ui.slashCommandDropdown) == null ? void 0 : _f2.handleKeydown(e2)) {
+    if ((_b3 = ui.slashCommandDropdown) == null ? void 0 : _b3.handleKeydown(e2)) {
       return;
     }
-    if ((_g = ui.fileContextManager) == null ? void 0 : _g.handleMentionKeydown(e2)) {
+    if ((_c2 = ui.fileContextManager) == null ? void 0 : _c2.handleMentionKeydown(e2)) {
       return;
     }
     if (e2.key === "Escape" && !e2.isComposing && state.isStreaming) {
       e2.preventDefault();
-      (_h2 = controllers.inputController) == null ? void 0 : _h2.cancelStreaming();
+      (_d = controllers.inputController) == null ? void 0 : _d.cancelStreaming();
       return;
     }
     if (sendInputMessageFromEnterKey(session, e2)) {
@@ -57575,13 +55376,8 @@ function wireSessionInputEvents(session, plugin) {
   dom.inputEl.addEventListener("keydown", keydownHandler);
   dom.eventCleanups.push(() => dom.inputEl.removeEventListener("keydown", keydownHandler));
   const inputHandler = () => {
-    var _a4, _b4, _c2, _d;
-    if (!((_a4 = ui.bangBashModeManager) == null ? void 0 : _a4.isActive())) {
-      (_b4 = ui.fileContextManager) == null ? void 0 : _b4.handleInputChange();
-    }
-    (_c2 = ui.instructionModeManager) == null ? void 0 : _c2.handleInputChange();
-    (_d = ui.bangBashModeManager) == null ? void 0 : _d.handleInputChange();
-    syncBangBashSuppression();
+    var _a3;
+    (_a3 = ui.fileContextManager) == null ? void 0 : _a3.handleInputChange();
     autoResizeTextarea(dom.inputEl);
     updateSendStopButton();
   };
@@ -57626,7 +55422,7 @@ function activateChatSession(session) {
   (_c2 = session.controllers.canvasSelectionController) == null ? void 0 : _c2.start();
 }
 async function destroyChatSession(session) {
-  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2, _m, _n, _o, _p, _q3;
+  var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3, _l2;
   session.lifecycleState = "closing";
   (_a3 = session.controllers.selectionController) == null ? void 0 : _a3.stop();
   (_b3 = session.controllers.selectionController) == null ? void 0 : _b3.clear();
@@ -57642,22 +55438,13 @@ async function destroyChatSession(session) {
   (_j = session.ui.fileContextManager) == null ? void 0 : _j.destroy();
   (_k3 = session.ui.slashCommandDropdown) == null ? void 0 : _k3.destroy();
   session.ui.slashCommandDropdown = null;
-  (_l2 = session.ui.instructionModeManager) == null ? void 0 : _l2.destroy();
-  session.ui.instructionModeManager = null;
-  (_m = session.ui.bangBashModeManager) == null ? void 0 : _m.destroy();
-  session.ui.bangBashModeManager = null;
-  (_n = session.services.instructionRefineService) == null ? void 0 : _n.cancel();
-  (_o = session.services.instructionRefineService) == null ? void 0 : _o.resetConversation();
-  session.services.instructionRefineService = null;
-  (_p = session.ui.statusPanel) == null ? void 0 : _p.destroy();
-  session.ui.statusPanel = null;
   session.services.subagentManager.orphanAllActive();
   session.services.subagentManager.clear();
   for (const cleanup of session.dom.eventCleanups) {
     cleanup();
   }
   session.dom.eventCleanups.length = 0;
-  (_q3 = session.service) == null ? void 0 : _q3.cleanup();
+  (_l2 = session.service) == null ? void 0 : _l2.cleanup();
   session.service = null;
   session.dom.contentEl.remove();
 }
@@ -58129,11 +55916,11 @@ var ChatSessionManager = class {
     }
   }
   async buildProviderWarmupContext(session, providerId) {
-    var _a3, _b3, _c2, _d, _e2, _f2;
+    var _a3, _b3, _c2, _d;
     const conversation = session.conversationId ? await this.plugin.getConversationById(session.conversationId) : null;
     const hasConversationContext = ((_a3 = conversation == null ? void 0 : conversation.messages.length) != null ? _a3 : 0) > 0;
-    const externalContextPaths = (_e2 = (_b3 = session.ui.externalContextSelector) == null ? void 0 : _b3.getExternalContexts()) != null ? _e2 : hasConversationContext ? (_c2 = conversation == null ? void 0 : conversation.externalContextPaths) != null ? _c2 : [] : (_d = this.plugin.settings.persistentExternalContextPaths) != null ? _d : [];
-    const runtime = ((_f2 = session.service) == null ? void 0 : _f2.providerId) === providerId ? session.service : null;
+    const externalContextPaths = hasConversationContext ? (_b3 = conversation == null ? void 0 : conversation.externalContextPaths) != null ? _b3 : [] : (_c2 = this.plugin.settings.persistentExternalContextPaths) != null ? _c2 : [];
+    const runtime = ((_d = session.service) == null ? void 0 : _d.providerId) === providerId ? session.service : null;
     const warmupMode = this.resolveProviderSessionWarmupMode({
       conversation,
       externalContextPaths,
@@ -58256,7 +56043,7 @@ var ChatSessionManager = class {
 };
 
 // src/features/chat/MesaView.ts
-var MesaView = class extends import_obsidian27.ItemView {
+var MesaView = class extends import_obsidian24.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     // Chat session (single chat per pane)
@@ -58301,7 +56088,7 @@ var MesaView = class extends import_obsidian27.ItemView {
   }
   /** Refreshes model-dependent UI (used after settings/env changes). */
   refreshModelSelector() {
-    var _a3, _b3, _c2, _d, _e2, _f2, _g, _h2, _i, _j, _k3;
+    var _a3, _b3, _c2, _d, _e2, _f2, _g;
     const session = (_a3 = this.sessionManager) == null ? void 0 : _a3.getSession();
     if (!session) {
       return;
@@ -58324,18 +56111,14 @@ var MesaView = class extends import_obsidian27.ItemView {
     }
     (_b3 = session.ui.modelSelector) == null ? void 0 : _b3.updateDisplay();
     (_c2 = session.ui.modelSelector) == null ? void 0 : _c2.renderOptions();
-    (_d = session.ui.modeSelector) == null ? void 0 : _d.updateDisplay();
-    (_e2 = session.ui.modeSelector) == null ? void 0 : _e2.renderOptions();
-    (_f2 = session.ui.modePill) == null ? void 0 : _f2.updateDisplay();
-    (_g = session.ui.modePill) == null ? void 0 : _g.renderOptions();
-    (_h2 = session.ui.thinkingBudgetSelector) == null ? void 0 : _h2.updateDisplay();
-    (_i = session.ui.permissionToggle) == null ? void 0 : _i.updateDisplay();
-    (_j = session.ui.serviceTierToggle) == null ? void 0 : _j.updateDisplay();
+    (_d = session.ui.modePill) == null ? void 0 : _d.updateDisplay();
+    (_e2 = session.ui.modePill) == null ? void 0 : _e2.renderOptions();
+    (_f2 = session.ui.permissionToggle) == null ? void 0 : _f2.updateDisplay();
     session.dom.inputWrapper.toggleClass(
       "mesa-input-plan-mode",
       providerSettings.permissionMode === "plan" && capabilities.supportsPlanMode
     );
-    (_k3 = this.sessionManager) == null ? void 0 : _k3.primeProviderRuntime();
+    (_g = this.sessionManager) == null ? void 0 : _g.primeProviderRuntime();
   }
   invalidateProviderCommandCaches(providerIds) {
     var _a3;
@@ -58437,7 +56220,7 @@ var MesaView = class extends import_obsidian27.ItemView {
     this.chatTitleEl.setText(defaultTitle);
     const newBtnLabel = t10("chat.nav.newConversation");
     const newBtn = this.chatHeaderEl.createDiv({ cls: "mesa-input-nav-btn" });
-    (0, import_obsidian27.setIcon)(newBtn, "square-pen");
+    (0, import_obsidian24.setIcon)(newBtn, "square-pen");
     newBtn.setAttribute("aria-label", newBtnLabel);
     newBtn.setAttribute("title", newBtnLabel);
     newBtn.addEventListener("click", () => {
@@ -58446,12 +56229,12 @@ var MesaView = class extends import_obsidian27.ItemView {
         await ((_a3 = this.sessionManager) == null ? void 0 : _a3.createNewConversation());
         this.updateChatTitle();
         this.refreshHistoryDropdownIfOpen();
-      })().catch(() => new import_obsidian27.Notice(t10("notices.failedToCreateConversation")));
+      })().catch(() => new import_obsidian24.Notice(t10("notices.failedToCreateConversation")));
     });
     const historyContainer = this.chatHeaderEl.createDiv({ cls: "mesa-history-container" });
     const historyBtnLabel = t10("chat.nav.chatHistory");
     const historyBtn = historyContainer.createDiv({ cls: "mesa-input-nav-btn" });
-    (0, import_obsidian27.setIcon)(historyBtn, "history");
+    (0, import_obsidian24.setIcon)(historyBtn, "history");
     historyBtn.setAttribute("aria-label", historyBtnLabel);
     historyBtn.setAttribute("title", historyBtnLabel);
     this.historyDropdown = historyContainer.createDiv({ cls: "mesa-history-menu" });
@@ -58584,29 +56367,7 @@ var MesaView = class extends import_obsidian27.ItemView {
     this.registerDomEvent(activeDocument, "click", () => {
       this.closeHistoryDropdown();
     });
-    this.registerDomEvent(this.containerEl, "keydown", (e2) => {
-      var _a3, _b3;
-      if (e2.key === "Tab" && e2.shiftKey && !e2.isComposing) {
-        e2.preventDefault();
-        const session = (_a3 = this.sessionManager) == null ? void 0 : _a3.getSession();
-        if (!session) return;
-        const providerId = getSessionProviderId(session, this.plugin);
-        if (!ProviderRegistry.getCapabilities(providerId).supportsPlanMode) return;
-        const current = ProviderSettingsCoordinator.getProviderSettingsSnapshot(
-          this.plugin.settings,
-          providerId
-        ).permissionMode;
-        if (current === "plan") {
-          const restoreMode = (_b3 = session.state.prePlanPermissionMode) != null ? _b3 : "normal";
-          session.state.prePlanPermissionMode = null;
-          updatePlanModeUI(session, this.plugin, restoreMode);
-        } else {
-          session.state.prePlanPermissionMode = current;
-          updatePlanModeUI(session, this.plugin, "plan");
-        }
-      }
-    });
-    this.scope = new import_obsidian27.Scope(this.app.scope);
+    this.scope = new import_obsidian24.Scope(this.app.scope);
     this.scope.register([], "Escape", (e2) => {
       var _a3, _b3;
       if (e2.isComposing) return;
@@ -58712,7 +56473,7 @@ var MesaView = class extends import_obsidian27.ItemView {
 // src/features/inline-edit/ui/InlineEditModal.ts
 var import_state2 = require("@codemirror/state");
 var import_view2 = require("@codemirror/view");
-var import_obsidian29 = require("obsidian");
+var import_obsidian26 = require("obsidian");
 
 // src/utils/inlineEdit.ts
 function normalizeInsertionText(text) {
@@ -58720,7 +56481,7 @@ function normalizeInsertionText(text) {
 }
 
 // src/features/inline-edit/ui/inlineEditMarkdownPreview.ts
-var import_obsidian28 = require("obsidian");
+var import_obsidian25 = require("obsidian");
 function emptyElement(container) {
   if (typeof container.empty === "function") {
     container.empty();
@@ -58746,7 +56507,7 @@ async function renderInlineEditMarkdownPreview({
     const processedMarkdown = replaceImageEmbedsWithHtml(markdown, app, {
       sourcePath
     });
-    await import_obsidian28.MarkdownRenderer.render(app, processedMarkdown, container, sourcePath, component);
+    await import_obsidian25.MarkdownRenderer.render(app, processedMarkdown, container, sourcePath, component);
     wrapEmbeddedChatImages(container);
     if (processedMarkdown.includes("[[") && app.metadataCache) {
       processFileLinks(app, container);
@@ -58947,7 +56708,7 @@ var InlineEditModal = class {
       editorView = getEditorView(editor);
     }
     if (!editorView) {
-      new import_obsidian29.Notice(t10("inlineEdit.editorUnavailable"));
+      new import_obsidian26.Notice(t10("inlineEdit.editorUnavailable"));
       return { decision: "reject" };
     }
     return new Promise((resolve7) => {
@@ -59002,7 +56763,7 @@ var InlineEditController = class {
     this.resolvedProviderId = providerId;
     this.mentionDataProvider = new VaultMentionDataProvider(this.app, {
       onFileLoadError: () => {
-        new import_obsidian29.Notice(t10("inlineEdit.vaultFilesFailed"));
+        new import_obsidian26.Notice(t10("inlineEdit.vaultFilesFailed"));
       }
     });
     this.mentionDataProvider.initializeInBackground();
@@ -59429,7 +57190,7 @@ var InlineEditController = class {
       const vaultPath = getVaultPath(this.app);
       return normalizePathForVault(rawPath, vaultPath);
     } catch (e2) {
-      new import_obsidian29.Notice(t10("inlineEdit.invalidPath"));
+      new import_obsidian26.Notice(t10("inlineEdit.invalidPath"));
       return null;
     }
   }
@@ -59481,15 +57242,15 @@ var InlineEditController = class {
 
 // src/features/settings/MesaSettings.ts
 var fs24 = __toESM(require("fs"));
-var import_obsidian32 = require("obsidian");
+var import_obsidian29 = require("obsidian");
 
 // src/providers/opencode/ui/OpencodeModelPickerSection.ts
-var import_obsidian30 = require("obsidian");
+var import_obsidian27 = require("obsidian");
 var ALL_PROVIDERS_KEY = "all";
 var OPENCODE_METADATA_WARMUP_DB3 = ":memory:";
 function renderOpencodeModelPickerSection(container, plugin, refreshModelSelectors) {
   const settingsBag = plugin.settings;
-  new import_obsidian30.Setting(container).setName(t10("providers.shared.visibleModels")).setDesc(t10("providers.shared.visibleModelsDesc"));
+  new import_obsidian27.Setting(container).setName(t10("providers.shared.visibleModels")).setDesc(t10("providers.shared.visibleModelsDesc"));
   const pickerEl = container.createDiv({ cls: "mesa-opencode-model-picker" });
   let searchQuery = "";
   let providerFilter = ALL_PROVIDERS_KEY;
@@ -59503,7 +57264,7 @@ function renderOpencodeModelPickerSection(container, plugin, refreshModelSelecto
   const caretEl = catalogSummaryEl.createSpan({
     cls: "mesa-opencode-model-picker-catalog-caret"
   });
-  (0, import_obsidian30.setIcon)(caretEl, "chevron-right");
+  (0, import_obsidian27.setIcon)(caretEl, "chevron-right");
   catalogSummaryEl.createSpan({
     cls: "mesa-opencode-model-picker-catalog-title",
     text: t10("providers.shared.browseModels")
@@ -59889,7 +57650,7 @@ function buildEnrichedModels(discoveredModels, visibleModels) {
 
 // src/features/settings/ui/ProviderCliPathSetting.ts
 var fs23 = __toESM(require("fs"));
-var import_obsidian31 = require("obsidian");
+var import_obsidian28 = require("obsidian");
 function defaultValidatePath(value) {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -59932,7 +57693,7 @@ function renderProviderCliPathSetting(options) {
     locateShellCommand
   } = options;
   const hostnameKey = getHostnameKey();
-  const cliPathSetting = new import_obsidian31.Setting(container).setName(name).setDesc("");
+  const cliPathSetting = new import_obsidian28.Setting(container).setName(name).setDesc("");
   cliPathSetting.settingEl.addClass("mesa-settings-cli-path");
   const descRoot = cliPathSetting.descEl;
   const mainRow = descRoot.createDiv({ cls: "mesa-cli-path-main-row" });
@@ -59970,9 +57731,9 @@ function renderProviderCliPathSetting(options) {
     const copyCommand = async () => {
       try {
         await navigator.clipboard.writeText(locateShellCommand);
-        new import_obsidian31.Notice(t10("settings.cliPath.locateCommandCopied", { command: locateShellCommand }));
+        new import_obsidian28.Notice(t10("settings.cliPath.locateCommandCopied", { command: locateShellCommand }));
       } catch (e2) {
-        new import_obsidian31.Notice(t10("chat.bangBash.copyFailed"));
+        new import_obsidian28.Notice(t10("settings.cliPath.copyFailed"));
       }
     };
     commandEl.addEventListener("click", () => {
@@ -60082,7 +57843,7 @@ var HINT_KEY = {
   codex: "settings.providerHints.codex",
   opencode: "settings.providerHints.opencode"
 };
-var MesaSettingTab = class extends import_obsidian32.PluginSettingTab {
+var MesaSettingTab = class extends import_obsidian29.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -60102,7 +57863,7 @@ var MesaSettingTab = class extends import_obsidian32.PluginSettingTab {
     container.createDiv({ cls: "mesa-settings-section-divider" });
   }
   renderUserName(container) {
-    new import_obsidian32.Setting(container).setName(t10("settings.userName.name")).setDesc(t10("settings.userName.desc")).addText((text) => {
+    new import_obsidian29.Setting(container).setName(t10("settings.userName.name")).setDesc(t10("settings.userName.desc")).addText((text) => {
       text.setPlaceholder(t10("settings.userName.placeholder")).setValue(this.plugin.settings.userName).onChange(async (value) => {
         this.plugin.settings.userName = value;
         await this.plugin.saveSettings();
@@ -60115,8 +57876,8 @@ var MesaSettingTab = class extends import_obsidian32.PluginSettingTab {
   renderProviderBlock(container, providerId) {
     const enabled = this.isProviderEnabled(providerId);
     const block = container.createDiv({ cls: "mesa-settings-provider-block" });
-    new import_obsidian32.Setting(block).setName(t10(SETTINGS_HEADING_KEY[providerId])).setHeading();
-    new import_obsidian32.Setting(block).setName(t10(USE_KEY[providerId])).addToggle((toggle) => {
+    new import_obsidian29.Setting(block).setName(t10(SETTINGS_HEADING_KEY[providerId])).setHeading();
+    new import_obsidian29.Setting(block).setName(t10(USE_KEY[providerId])).addToggle((toggle) => {
       toggle.setValue(enabled);
       toggle.onChange(async (value) => {
         this.setProviderEnabled(providerId, value);
@@ -60294,7 +58055,7 @@ patchSetMaxListenersForElectron();
 function isMesaView(value) {
   return !!value && typeof value === "object" && typeof value.getSession === "function";
 }
-var MesaPlugin = class extends import_obsidian33.Plugin {
+var MesaPlugin = class extends import_obsidian30.Plugin {
   constructor() {
     super(...arguments);
     this.conversations = [];
@@ -60322,9 +58083,9 @@ var MesaPlugin = class extends import_obsidian33.Plugin {
       name: t10("commands.inlineEdit"),
       editorCallback: async (editor, ctx) => {
         var _a3;
-        const view = ctx instanceof import_obsidian33.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian33.MarkdownView);
+        const view = ctx instanceof import_obsidian30.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian30.MarkdownView);
         if (!view) {
-          new import_obsidian33.Notice(t10("notices.inlineEditUnavailable"));
+          new import_obsidian30.Notice(t10("notices.inlineEditUnavailable"));
           return;
         }
         const selectedText = editor.getSelection();
@@ -60349,14 +58110,11 @@ var MesaPlugin = class extends import_obsidian33.Plugin {
           view,
           editContext,
           notePath,
-          () => {
-            var _a4, _b3, _c2, _d;
-            return (_d = (_c2 = (_b3 = (_a4 = this.getView()) == null ? void 0 : _a4.getSession()) == null ? void 0 : _b3.ui.externalContextSelector) == null ? void 0 : _c2.getExternalContexts()) != null ? _d : [];
-          }
+          () => []
         );
         const result = await modal.openAndWait();
         if (result.decision === "accept" && result.editedText !== void 0) {
-          new import_obsidian33.Notice(editContext.mode === "cursor" ? t10("notices.inserted") : t10("notices.editApplied"));
+          new import_obsidian30.Notice(editContext.mode === "cursor" ? t10("notices.inserted") : t10("notices.editApplied"));
         }
       }
     });
@@ -60560,13 +58318,12 @@ var MesaPlugin = class extends import_obsidian33.Plugin {
         (_a3 = session.providerId) != null ? _a3 : DEFAULT_CHAT_PROVIDER_ID
       ) ? session : null;
       const syncSessionRuntimeState = (session2) => {
-        var _a4, _b4, _c2, _d, _e2;
+        var _a4;
         if (!session2.service || !session2.serviceInitialized) {
           return;
         }
         const conversation = session2.conversationId ? this.getConversationSync(session2.conversationId) : null;
-        const hasConversationContext = ((_a4 = conversation == null ? void 0 : conversation.messages.length) != null ? _a4 : 0) > 0;
-        const externalContextPaths = (_e2 = (_b4 = session2.ui.externalContextSelector) == null ? void 0 : _b4.getExternalContexts()) != null ? _e2 : hasConversationContext ? (_c2 = conversation == null ? void 0 : conversation.externalContextPaths) != null ? _c2 : [] : (_d = this.settings.persistentExternalContextPaths) != null ? _d : [];
+        const externalContextPaths = (_a4 = conversation == null ? void 0 : conversation.externalContextPaths) != null ? _a4 : [];
         session2.service.syncConversationState(conversation, externalContextPaths);
       };
       if (affectedSession == null ? void 0 : affectedSession.state.isStreaming) {
@@ -60588,7 +58345,7 @@ var MesaPlugin = class extends import_obsidian33.Plugin {
         }
       }
       if (failed) {
-        new import_obsidian33.Notice("Environment changes applied, but the chat session failed to restart.");
+        new import_obsidian30.Notice("Environment changes applied, but the chat session failed to restart.");
       }
     }
     for (const openView of this.getAllViews()) {
@@ -60596,7 +58353,7 @@ var MesaPlugin = class extends import_obsidian33.Plugin {
       openView.refreshModelSelector();
     }
     const noticeText = changed ? t10("commands.envAppliedRebuild") : t10("commands.envApplied");
-    new import_obsidian33.Notice(noticeText);
+    new import_obsidian30.Notice(noticeText);
   }
   /** Returns the runtime environment variables (fixed at plugin load). */
   getActiveEnvironmentVariables(providerId = ProviderRegistry.resolveSettingsProviderId(
