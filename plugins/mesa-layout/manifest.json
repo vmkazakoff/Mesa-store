@@ -1,0 +1,9 @@
+{
+  "id": "mesa-layout",
+  "name": "Mesa | Layout",
+  "version": "1.0.4",
+  "minAppVersion": "1.7.2",
+  "description": "Правая панель может занять всю ширину, файлы продолжают открываться в центре",
+  "author": "MKRobotsAI",
+  "isDesktopOnly": true
+}

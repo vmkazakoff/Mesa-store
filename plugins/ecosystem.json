@@ -88,6 +88,14 @@
       "path": "plugins/mesa-transcribe",
       "minAppVersion": "1.4.0",
       "description": "Транскрипт под уже готовой записью в заметке"
+    },
+    {
+      "id": "mesa-layout",
+      "name": "Mesa | Layout",
+      "version": "1.0.4",
+      "path": "plugins/mesa-layout",
+      "minAppVersion": "1.7.2",
+      "description": "Правая панель может занять всю ширину, файлы продолжают открываться в центре"
     }
   ]
 }

@@ -1,0 +1,48 @@
+body.mesa-layout-wide .workspace > .workspace-split.mod-root {
+	flex: 0 0 0 !important;
+	width: 0 !important;
+	min-width: 0 !important;
+	max-width: 0 !important;
+	overflow: hidden !important;
+	border: none !important;
+	pointer-events: none;
+}
+
+body.mesa-layout-wide .workspace > .workspace-split.mod-right-split:not(.is-sidedock-collapsed) {
+	flex: 1 1 auto !important;
+	width: auto !important;
+	max-width: none !important;
+}
+
+body.mesa-layout-wide .workspace > .workspace-split.mod-right-split > .workspace-leaf-resize-handle {
+	display: none;
+}
+
+body.mesa-layout-wide .workspace > .workspace-split.mod-left-split > .workspace-leaf-resize-handle {
+	z-index: var(--layer-cover);
+}
+
+.mesa-layout-width-button,
+.mesa-layout-left-expand {
+	flex: 0 0 auto;
+	cursor: pointer;
+}
+
+.mesa-layout-left-expand {
+	display: none;
+	padding-inline-end: var(--size-4-2);
+}
+
+body.mesa-layout-show-left-expand .mesa-layout-left-expand {
+	display: flex;
+}
+
+body.mesa-layout-show-left-expand .workspace > .workspace-split.mod-right-split .workspace-tabs.mod-top .workspace-tab-header-container {
+	padding-left: calc(var(--size-4-2) + var(--frame-left-space));
+}
+
+body.mesa-layout-wide .sidebar-toggle-button.mod-right.mesa-layout-locked {
+	opacity: 0.35;
+	cursor: default;
+	pointer-events: none;
+}
